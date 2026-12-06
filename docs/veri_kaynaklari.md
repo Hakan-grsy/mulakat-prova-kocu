@@ -10,7 +10,6 @@ Veri setleri depoya eklenmez (`data/` klasörü `.gitignore` içindedir).
 | Veri seti | İçerik | Projede kullanım | Hedef | Lisans / erişim | Durum |
 |---|---|---|---|---|---|
 | **FER-2013** | 35.887 adet 48×48 gri tonlu yüz, 7 ifade sınıfı | CNN eğitimi; %70/%15/%15 bölme (`tools/prepare_fer2013.py`) | H1, H4 | Kaggle (araştırma amaçlı) | İndirilecek |
-| **MIT Interview Dataset** | 69 MIT öğrencisi, 138 prova iş mülakatı videosu (ort. 4,7 dk); insan değerlendiricilerin göz teması, gülümseme vb. puanları | Ana test seti: sistemin "kameraya bakma %" ve "gülümseme oranı" çıktıları insan puanlarıyla korele edilir (Pearson / Spearman) | H3, H4, H5 | Talep formu ve kullanım şartları (roc-hci.com) | Talep edilecek |
 | **ChaLearn First Impressions v2** | 3.000+ YouTube videosundan 10.000 klip (~15 sn), kameraya dönük konuşan kişiler | H2 eşik kalibrasyonu, H3 testleri (`tools/sample_chalearn.py` ile 50 klip). Kişilik / "mülakata çağrılır" etiketleri **kullanılmaz** | H2, H3 | Kayıt (chalearnlap.cvc.uab.cat) | Kayıt olunacak |
 | **MPIIFaceGaze** | 15 kişi, dizüstü webcam görüntüleri, gerçek bakış yönü etiketli | H3 bakış doğruluğu (elle etiketleme gerektirmez) | H3 | CC BY-NC-SA 4.0, açık | İndirilecek |
 | **GENKI-4K** | 4.000 gerçek ortam yüz fotoğrafı, gülümsüyor / gülümsemiyor | H4 gülümseme / nötr testi | H4 | UCSD MPLab, açık | İndirilecek |
@@ -28,7 +27,6 @@ Veri setleri depoya eklenmez (`data/` klasörü `.gitignore` içindedir).
 
 ## Atıflar
 - Goodfellow, I. J. vd. (2013). *Challenges in Representation Learning: A Report on Three Machine Learning Contests.* ICONIP 2013. (FER-2013)
-- Naim, I., Tanveer, M. I., Gildea, D., Hoque, M. E. (2018). *Automated Analysis and Prediction of Job Interview Performance.* IEEE Transactions on Affective Computing, 9(2), 191–204. (MIT Interview Dataset)
 - Ponce-López, V. vd. (2016). *ChaLearn LAP 2016: First Round Challenge on First Impressions – Dataset and Results.* ECCV Workshops. (ChaLearn First Impressions)
 - Escalante, H. J. vd. (2017). *Design of an Explainable Machine Learning Challenge for Video Interviews.* IJCNN 2017. (First Impressions v2)
 - Zhang, X., Sugano, Y., Fritz, M., Bulling, A. (2017). *It's Written All Over Your Face: Full-Face Appearance-Based Gaze Estimation.* CVPR Workshops. (MPIIFaceGaze)
