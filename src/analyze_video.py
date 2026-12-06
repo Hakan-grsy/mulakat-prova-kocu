@@ -1,11 +1,15 @@
-"""Prova videosunu saniyede bir kare örnekleyerek analiz eder (şimdilik H2 kalite modülü).
+"""Prova videosunu saniyede bir kare örnekleyerek analiz eder.
+
+Modüller: H2 görüntü kalitesi (quality.py) + H3 göz teması ve baş pozu (gaze.py, MediaPipe).
+H3, models/face_landmarker.task varsa otomatik çalışır; --no-gaze ile kapatılır.
 
 Kullanım:
     python src/analyze_video.py --video videolar/prova1.mp4 --out sonuclar/prova1
 
 Çıktılar (--out klasörüne):
-    kalite.csv          saniye başına ölçümler, uyarı kodları, kategori bayrakları
-    zaman_cizelgesi.png parlaklık, netlik ve uyarı bantları
+    kalite.csv          saniye başına ölçümler, uyarı kodları, kategori bayrakları,
+                        baş açıları, göz bebeği oranları, kameraya_bakiyor (1/0/boş)
+    zaman_cizelgesi.png parlaklık, netlik, baş açıları ve uyarı bantları
     ornek_kareler.png   her sorun türü için en kötü kare (kutulu)
     hist_esitleme.png   en karanlık kare: histogram eşitleme öncesi / sonrası
     ozet.txt            adaya yönelik Türkçe özet ve zaman aralıkları
@@ -17,6 +21,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import time
 
 import cv2
 import matplotlib
@@ -52,22 +57,42 @@ def iter_frames(path: str, step_s: float = 1.0):
     cap.release()
 
 
+def _make_gaze(gaze):
+    """gaze=None: model dosyası varsa H3'ü aç. True: zorunlu. False: kapalı."""
+    if gaze is False:
+        return None
+    from gaze import MODEL_PATH, GazeAnalyzer
+    if gaze is None and not os.path.exists(MODEL_PATH):
+        return None
+    return GazeAnalyzer()
+
+
 def analyze_video(path: str, cfg: QualityConfig | None = None, step_s: float = 1.0,
-                  keep_frames: bool = True):
+                  keep_frames: bool = True, gaze: bool | None = None):
     """Videoyu analiz eder. (DataFrame, {t: kare}) döndürür."""
     cfg = cfg or QualityConfig()
     cascade = load_cascade()
+    ga = _make_gaze(gaze)
     rows, frames = [], {}
-    for t, frame in iter_frames(path, step_s):
-        r = analyze_frame(frame, cascade, cfg)
-        face = r.pop("face")
-        codes = r.pop("codes")
-        r.update(t=t, face=face, kodlar=";".join(codes))
-        rows.append(r)
-        if keep_frames:
-            # Bellek için küçültülmüş kopya
-            h, w = frame.shape[:2]
-            frames[t] = (cv2.resize(frame, (640, int(640 * h / w))), w)
+    try:
+        for t, frame in iter_frames(path, step_s):
+            r = analyze_frame(frame, cascade, cfg)
+            face = r.pop("face")
+            codes = r.pop("codes")
+            r.update(t=t, face=face, kodlar=";".join(codes))
+            if ga is not None:
+                g = ga.analyze(frame)
+                g.pop("landmarks", None)
+                g["mp_yuz"] = g.pop("face_found")
+                r.update(g)
+            rows.append(r)
+            if keep_frames:
+                # Bellek için küçültülmüş kopya
+                h, w = frame.shape[:2]
+                frames[t] = (cv2.resize(frame, (640, int(640 * h / w))), w)
+    finally:
+        if ga is not None:
+            ga.close()
     if not rows:
         raise ValueError("Videodan hiç kare okunamadı.")
     df = pd.DataFrame(rows)
@@ -98,10 +123,49 @@ def fmt_t(t: float) -> str:
     return f"{t // 60}:{t % 60:02d}"
 
 
+def gaze_summary(df: pd.DataFrame, head_turn_deg: float = 25.0):
+    """Göz teması ve baş hareketi özeti (satır listesi + öneri listesi). H3 yoksa boş."""
+    if "kameraya_bakiyor" not in df.columns:
+        return [], []
+    look = df.kameraya_bakiyor
+    valid = look.notna()
+    lines, tips = ["GÖZ TEMASI VE BAŞ HAREKETİ"], []
+    if valid.sum() == 0:
+        lines.append("Yüz noktaları hiçbir karede bulunamadı; göz teması ölçülemedi.")
+        return lines, tips
+    pct = 100 * look[valid].mean()
+    lines.append(f"Konuşmanın %{pct:.0f}'inde kameraya baktın "
+                 f"(yüzün görüldüğü ve göz kırpılmayan {int(valid.sum())} karede).")
+    away = segments((look == 0).tolist(), df.t.tolist(), min_len=3, max_gap=1)
+    if away:
+        lines.append("  • Kameraya bakmadığın aralıklar: " +
+                     ", ".join(f"{fmt_t(a)}–{fmt_t(b)}" for a, b in away))
+    turned = (df.yaw.abs() > head_turn_deg)
+    if turned.any():
+        segs = segments(turned.tolist(), df.t.tolist(), min_len=2, max_gap=1)
+        lines.append(f"Başın yana dönük olduğu süre: %{100 * turned.mean():.0f}")
+        if segs:
+            lines.append("  • Başın yana dönük olduğu aralıklar: " +
+                         ", ".join(f"{fmt_t(a)}–{fmt_t(b)}" for a, b in segs))
+    yaw_std, pitch_std = df.yaw.std(), df.pitch.std()
+    if not np.isnan(yaw_std):
+        lines.append(f"Baş hareketi (std): yatay {yaw_std:.1f}°, dikey {pitch_std:.1f}°")
+    if pct < 60:
+        tips.append("Cevap verirken ekrandaki yüze değil kameranın merceğine bakmaya çalış; "
+                    "görüşme penceresini kameranın hemen altına taşımak yardımcı olur.")
+    if turned.mean() > 0.15:
+        tips.append("Başını sık sık yana çeviriyorsun; notlarını kameranın yakınına koy.")
+    return lines, tips
+
+
 def summary_text(df: pd.DataFrame, video_name: str = "") -> str:
     n = len(df)
-    lines = [f"PROVA VİDEOSU – GÖRÜNTÜ KALİTESİ ÖZETİ {video_name}".strip(),
+    lines = [f"PROVA VİDEOSU – ANALİZ ÖZETİ {video_name}".strip(),
              f"Analiz edilen süre: {fmt_t(df.t.iloc[-1])} ({n} kare, saniyede 1)", ""]
+    g_lines, g_tips = gaze_summary(df)
+    if g_lines:
+        lines += g_lines + [""]
+    lines.append("GÖRÜNTÜ KALİTESİ")
     face_pct = 100 * (~df.kodlar.str.contains("NO_FACE")).mean()
     lines.append(f"Yüzün kadrajda görüldüğü süre: %{face_pct:.0f}")
     for cat in CATEGORIES:
@@ -112,6 +176,8 @@ def summary_text(df: pd.DataFrame, video_name: str = "") -> str:
     all_codes = [c for k in df.kodlar if k for c in k.split(";")]
     if not all_codes:
         lines.append("Görüntü kalitesi videonun tamamında iyi. Tebrikler!")
+        if g_tips:
+            lines += ["", "Öneriler:"] + [f"  • {t}" for t in g_tips]
         return "\n".join(lines)
 
     lines.append("Zaman aralıkları:")
@@ -137,6 +203,8 @@ def summary_text(df: pd.DataFrame, video_name: str = "") -> str:
         "OFF_DOWN": "Kamerayı göz hizasına getir.",
         "NO_FACE": "Yüzünün sürekli kamerada görünmesine dikkat et.",
     }
+    for tip in g_tips:
+        lines.append(f"  • {tip}")
     counts = pd.Series(all_codes).value_counts()
     seen = set()
     for code in counts.index:
@@ -148,9 +216,20 @@ def summary_text(df: pd.DataFrame, video_name: str = "") -> str:
 
 
 def plot_timeline(df: pd.DataFrame, cfg: QualityConfig, out_path: str):
-    fig, axes = plt.subplots(3, 1, figsize=(11, 7), sharex=True,
-                             gridspec_kw={"height_ratios": [2, 2, 1.3]})
+    has_gaze = "kameraya_bakiyor" in df.columns and df.kameraya_bakiyor.notna().any()
+    n_rows = 4 if has_gaze else 3
+    ratios = [2, 2, 2, 1.6] if has_gaze else [2, 2, 1.3]
+    fig, axes = plt.subplots(n_rows, 1, figsize=(11, 2.4 * n_rows), sharex=True,
+                             gridspec_kw={"height_ratios": ratios})
     t = df.t
+    if has_gaze:
+        ax = axes[2]
+        ax.plot(t, df.yaw, label="Yaw (sağa/sola)", color="#8c564b")
+        ax.plot(t, df.pitch, label="Pitch (yukarı/aşağı)", color="#e377c2")
+        ax.axhspan(-25, 25, color="#2ca02c", alpha=0.08)
+        ax.set_ylabel("Derece")
+        ax.legend(loc="upper right", fontsize=8, ncol=2)
+        ax.set_title("Baş pozu (MediaPipe)")
     ax = axes[0]
     ax.plot(t, df.brightness, label="Yüz parlaklığı", color="#1f77b4")
     ax.plot(t, df.bg_brightness, label="Arka plan", color="#999", lw=1, ls="--")
@@ -170,13 +249,16 @@ def plot_timeline(df: pd.DataFrame, cfg: QualityConfig, out_path: str):
     ax.legend(loc="upper right", fontsize=8)
     ax.set_title("Netlik")
 
-    ax = axes[2]
-    colors = {"isik": "#ff7f0e", "netlik": "#2ca02c", "kadraj": "#9467bd"}
-    for i, cat in enumerate(CATEGORIES):
-        for a, b in segments(df[f"{cat}_sorun"].tolist(), t.tolist(), min_len=1, max_gap=1):
-            ax.broken_barh([(a - 0.5, b - a + 1)], (i - 0.4, 0.8), color=colors[cat])
-    ax.set_yticks(range(len(CATEGORIES)), [CAT_NAMES[c] for c in CATEGORIES])
-    ax.set_ylim(-0.6, len(CATEGORIES) - 0.4)
+    ax = axes[-1]
+    colors = {"isik": "#ff7f0e", "netlik": "#2ca02c", "kadraj": "#9467bd", "goz": "#1f77b4"}
+    bands = [(cat, df[f"{cat}_sorun"].tolist(), CAT_NAMES[cat]) for cat in CATEGORIES]
+    if has_gaze:
+        bands.append(("goz", (df.kameraya_bakiyor == 0).tolist(), "Göz teması yok"))
+    for i, (key, flags, _) in enumerate(bands):
+        for a, b in segments(flags, t.tolist(), min_len=1, max_gap=1):
+            ax.broken_barh([(a - 0.5, b - a + 1)], (i - 0.4, 0.8), color=colors[key])
+    ax.set_yticks(range(len(bands)), [name for *_, name in bands])
+    ax.set_ylim(-0.6, len(bands) - 0.4)
     ax.set_title("Uyarılar")
     ax.set_xlabel("Zaman")
     ax.set_xlim(t.min() - 1, t.max() + 1)
@@ -238,10 +320,11 @@ def plot_hist_eq(df: pd.DataFrame, frames: dict, out_path: str):
     plt.close(fig)
 
 
-def run(video: str, out: str, cfg: QualityConfig | None = None) -> pd.DataFrame:
+def run(video: str, out: str, cfg: QualityConfig | None = None,
+        gaze: bool | None = None) -> pd.DataFrame:
     cfg = cfg or QualityConfig()
     os.makedirs(out, exist_ok=True)
-    df, frames = analyze_video(video, cfg)
+    df, frames = analyze_video(video, cfg, gaze=gaze)
     df.drop(columns=["face"]).to_csv(os.path.join(out, "kalite.csv"), index=False,
                                      float_format="%.3f", encoding="utf-8")
     plot_timeline(df, cfg, os.path.join(out, "zaman_cizelgesi.png"))
@@ -254,15 +337,18 @@ def run(video: str, out: str, cfg: QualityConfig | None = None) -> pd.DataFrame:
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Prova videosu görüntü kalitesi analizi (H2)")
+    ap = argparse.ArgumentParser(description="Prova videosu analizi (H2 kalite + H3 göz teması)")
     ap.add_argument("--video", required=True)
     ap.add_argument("--out", help="Çıktı klasörü (varsayılan: sonuclar/<video adı>)")
+    ap.add_argument("--no-gaze", action="store_true", help="H3 göz teması analizini kapat")
     args = ap.parse_args()
     out = args.out or os.path.join("sonuclar", os.path.splitext(os.path.basename(args.video))[0])
-    df = run(args.video, out)
+    t0 = time.perf_counter()
+    df = run(args.video, out, gaze=False if args.no_gaze else None)
+    elapsed = time.perf_counter() - t0
     with open(os.path.join(out, "ozet.txt"), encoding="utf-8") as f:
         print(f.read())
-    print(f"Çıktılar: {out}  ({len(df)} kare)")
+    print(f"Çıktılar: {out}  ({len(df)} kare, işlem süresi {elapsed:.1f} sn)")
 
 
 if __name__ == "__main__":
