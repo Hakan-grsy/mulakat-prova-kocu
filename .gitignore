@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Veri ve videolar depoya girmez (lisans + kişisel veri)
+data/
+videolar/
+*.mp4
+*.avi
+*.mov
+*.mkv
+
+# Analiz çıktıları (kanıt olarak seçilenler docs/kanitlar/ altına elle kopyalanır)
+sonuclar/
+
+# Model ağırlıkları
+*.pt
+*.pth
+*.h5
+*.task
+
+# Sistem
+.DS_Store
+Thumbs.db
+~$*
+
+# Yerel proje notları (Claude bağlamı) ve raporun eski kopyaları
+CLAUDE.md
+/Haftalik_Rapor_*.docx
