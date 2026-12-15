@@ -29,7 +29,8 @@ class EyeConfig:
     roi_top: float = 0.15        # gözler yüz kutusunun %15-%60 yüksekliği arasında aranır
     roi_bottom: float = 0.60
     scale: float = 1.1
-    neighbors: int = 8
+    neighbors: int = 5
+    face_width: int = 240        # göz araması bu genişliğe ölçeklenmiş yüzde yapılır
     min_rel: float = 0.12        # en küçük göz = yüz genişliğinin %12'si
     brow_cut: float = 0.25       # göz kutusunun üst %25'i (kaş) göz bebeği aramasına girmez
     look_tol_h: float = 0.12     # |göz bebeği yatay - 0.5| bu değerin altındaysa kameraya bakıyor
@@ -56,10 +57,16 @@ def detect_eyes(gray: np.ndarray, face, cascade, cfg: EyeConfig | None = None):
     roi = gray[y0:y1, x:x + w]
     if roi.size == 0:
         return []
-    m = max(12, int(w * cfg.min_rel))
-    eyes = cascade.detectMultiScale(cv2.equalizeHist(roi), cfg.scale, cfg.neighbors,
-                                    minSize=(m, m), maxSize=(w // 2, w // 2))
-    eyes = sorted((tuple(int(v) for v in e) for e in eyes), key=lambda e: -e[2] * e[3])
+    # Yüz sabit genişliğe ölçeklenir: küçük yüzlerde gözler Haar'ın 20x20 penceresinin
+    # altında kalmasın, büyük yüzlerde gereksiz hesap olmasın.
+    s = cfg.face_width / w
+    roi = cv2.equalizeHist(cv2.resize(roi, (cfg.face_width, max(1, int(roi.shape[0] * s))),
+                                      interpolation=cv2.INTER_LINEAR))
+    W = cfg.face_width
+    m = max(12, int(W * cfg.min_rel))
+    eyes = list(cascade.detectMultiScale(roi, cfg.scale, cfg.neighbors,
+                                         minSize=(m, m), maxSize=(W // 2, W // 2)))
+    eyes = sorted((tuple(int(v / s) for v in e) for e in eyes), key=lambda e: -e[2] * e[3])
     picked = []
     for ex, ey, ew, eh in eyes:
         cx = ex + ew / 2

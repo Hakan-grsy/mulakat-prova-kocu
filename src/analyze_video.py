@@ -6,6 +6,7 @@ Modüller:
       modellerine iyileştirilmiş kare verilir (--no-enhance ile kapatılır)
   H3 klasik (eyes_classic.py) – Haar göz + Otsu göz bebeği
   H3 derin (gaze.py, MediaPipe) – models/face_landmarker.task varsa otomatik; --no-gaze kapatır
+  YOLO-pose (yolo_pose.py) – kişi sayısı, baş yönü, omuz eğimi; ultralytics varsa; --no-yolo
 
 Kullanım:
     python src/analyze_video.py --video videolar/prova1.mp4 --out sonuclar/prova1
@@ -75,8 +76,29 @@ def _make_gaze(gaze):
     return GazeAnalyzer()
 
 
+def _make_yolo(yolo):
+    """yolo=None: ultralytics kurulu ve model varsa YOLO-pose'u aç."""
+    if yolo is False:
+        return None
+    try:
+        from yolo_pose import POSE_MODEL, YoloPose
+    except ImportError:
+        if yolo:
+            raise
+        return None
+    if yolo is None and not os.path.exists(POSE_MODEL):
+        return None
+    try:
+        return YoloPose()
+    except ImportError:
+        if yolo:
+            raise
+        return None
+
+
 def analyze_video(path: str, cfg: QualityConfig | None = None, step_s: float = 1.0,
-                  keep_frames: bool = True, gaze: bool | None = None, enhance: bool = True):
+                  keep_frames: bool = True, gaze: bool | None = None, enhance: bool = True,
+                  yolo: bool | None = None):
     """Videoyu analiz eder. (DataFrame, {t: kare}) döndürür.
 
     enhance=True: kalite modülünün karanlık/bulanık dediği karelerde göz analizlerine
@@ -86,6 +108,7 @@ def analyze_video(path: str, cfg: QualityConfig | None = None, step_s: float = 1
     cascade = load_cascade()
     eyes = ClassicEyeAnalyzer()
     ga = _make_gaze(gaze)
+    yp = _make_yolo(yolo)
     rows, frames = [], {}
     try:
         for t, frame in iter_frames(path, step_s):
@@ -101,6 +124,10 @@ def analyze_video(path: str, cfg: QualityConfig | None = None, step_s: float = 1
                 g.pop("landmarks", None)
                 g["mp_yuz"] = g.pop("face_found")
                 r.update(g)
+            if yp is not None:
+                y = yp.analyze(model_frame)
+                y.pop("yolo_kutu", None)
+                r.update(y)
             rows.append(r)
             if keep_frames:
                 # Bellek için küçültülmüş kopya
@@ -181,6 +208,14 @@ def summary_text(df: pd.DataFrame, video_name: str = "") -> str:
     g_lines, g_tips = gaze_summary(df)
     if g_lines:
         lines += g_lines + [""]
+    try:
+        from yolo_pose import posture_summary
+        p_lines, p_tips = posture_summary(df)
+    except ImportError:
+        p_lines, p_tips = [], []
+    if p_lines:
+        lines += p_lines + [""]
+    g_tips = g_tips + p_tips
     lines.append("GÖRÜNTÜ KALİTESİ")
     face_pct = 100 * (~df.kodlar.str.contains("NO_FACE")).mean()
     lines.append(f"Yüzün kadrajda görüldüğü süre: %{face_pct:.0f}")
@@ -269,10 +304,13 @@ def plot_timeline(df: pd.DataFrame, cfg: QualityConfig, out_path: str):
     ax.set_title("Netlik")
 
     ax = axes[-1]
-    colors = {"isik": "#ff7f0e", "netlik": "#2ca02c", "kadraj": "#9467bd", "goz": "#1f77b4"}
+    colors = {"isik": "#ff7f0e", "netlik": "#2ca02c", "kadraj": "#9467bd", "goz": "#1f77b4",
+              "kisi": "#d62728"}
     bands = [(cat, df[f"{cat}_sorun"].tolist(), CAT_NAMES[cat]) for cat in CATEGORIES]
     if has_gaze:
         bands.append(("goz", (df.kameraya_bakiyor == 0).tolist(), "Göz teması yok"))
+    if "yolo_kisi" in df.columns:
+        bands.append(("kisi", (df.yolo_kisi > 1).tolist(), "Başka kişi"))
     for i, (key, flags, _) in enumerate(bands):
         for a, b in segments(flags, t.tolist(), min_len=1, max_gap=1):
             ax.broken_barh([(a - 0.5, b - a + 1)], (i - 0.4, 0.8), color=colors[key])
@@ -385,10 +423,11 @@ def plot_enhance(df: pd.DataFrame, frames: dict, out_path: str):
 
 
 def run(video: str, out: str, cfg: QualityConfig | None = None,
-        gaze: bool | None = None, enhance: bool = True, anonim: bool = False) -> pd.DataFrame:
+        gaze: bool | None = None, enhance: bool = True, anonim: bool = False,
+        yolo: bool | None = None) -> pd.DataFrame:
     cfg = cfg or QualityConfig()
     os.makedirs(out, exist_ok=True)
-    df, frames = analyze_video(video, cfg, gaze=gaze, enhance=enhance)
+    df, frames = analyze_video(video, cfg, gaze=gaze, enhance=enhance, yolo=yolo)
     df.drop(columns=["face", "eyes"], errors="ignore").to_csv(
         os.path.join(out, "kalite.csv"), index=False, float_format="%.3f", encoding="utf-8")
     plot_timeline(df, cfg, os.path.join(out, "zaman_cizelgesi.png"))
@@ -406,6 +445,7 @@ def main():
     ap.add_argument("--video", required=True)
     ap.add_argument("--out", help="Çıktı klasörü (varsayılan: sonuclar/<video adı>)")
     ap.add_argument("--no-gaze", action="store_true", help="H3 göz teması analizini kapat")
+    ap.add_argument("--no-yolo", action="store_true", help="YOLO-pose (kişi sayısı, duruş) kapat")
     ap.add_argument("--no-enhance", action="store_true",
                     help="karanlık/bulanık karelerde iyileştirmeyi kapat")
     ap.add_argument("--anonim", action="store_true", help="örnek karelerde yüzü bulanıklaştır")
@@ -413,7 +453,8 @@ def main():
     out = args.out or os.path.join("sonuclar", os.path.splitext(os.path.basename(args.video))[0])
     t0 = time.perf_counter()
     df = run(args.video, out, gaze=False if args.no_gaze else None,
-             enhance=not args.no_enhance, anonim=args.anonim)
+             enhance=not args.no_enhance, anonim=args.anonim,
+             yolo=False if args.no_yolo else None)
     elapsed = time.perf_counter() - t0
     with open(os.path.join(out, "ozet.txt"), encoding="utf-8") as f:
         print(f.read())
