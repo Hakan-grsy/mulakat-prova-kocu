@@ -1,0 +1,55 @@
+{
+  "ozellik_h": [
+    "yaw",
+    "eye_h",
+    "eyeLookInLeft",
+    "eyeLookOutLeft",
+    "eyeLookInRight",
+    "eyeLookOutRight",
+    "eyeLookUpLeft",
+    "eyeLookDownLeft",
+    "eyeLookUpRight",
+    "eyeLookDownRight"
+  ],
+  "w_h": [
+    0.7548430692681554,
+    213.85930691687767,
+    4.999029097809824,
+    1.4031238599017684,
+    -6.28230571764135,
+    -1.9189353738024408,
+    27.818215046772725,
+    36.98872530080817,
+    -27.134873091811826,
+    -36.1984346719636,
+    0.3208597270362503
+  ],
+  "ozellik_v": [
+    "pitch",
+    "eye_v",
+    "eyeLookInLeft",
+    "eyeLookOutLeft",
+    "eyeLookInRight",
+    "eyeLookOutRight",
+    "eyeLookUpLeft",
+    "eyeLookDownLeft",
+    "eyeLookUpRight",
+    "eyeLookDownRight"
+  ],
+  "w_v": [
+    0.37464560442672307,
+    -14.818013070336988,
+    -4.01307847646636,
+    -2.500491300434661,
+    -0.1816344836344569,
+    5.117134733619727,
+    10.77448818393787,
+    28.640647769463396,
+    -18.585399497694382,
+    -6.527179428507168,
+    4.714998991688532
+  ],
+  "kaynak": "MPIIFaceGaze",
+  "kare_sayisi": 2237,
+  "kisi": 15
+}
