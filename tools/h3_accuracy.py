@@ -5,6 +5,11 @@ data/kareler/<ad>/etiketler.csv (elle: e/h) t sütunu üzerinden eşleştirilir.
 Sistemin karar veremediği kareler (yüz yok / göz kırpma) ayrıca sayılır; doğruluk
 hem bu kareler hariç hem de "bakmıyor" sayılarak raporlanır.
 
+Karşılaştırılan yöntemler (kalite.csv'de hangisi varsa):
+  kameraya_bakiyor  MediaPipe (derin öğrenme, iris noktaları + baş pozu)
+  klasik_bakiyor    Haar göz + Otsu göz bebeği (klasik görüntü işleme)
+  yolo_bakiyor      YOLO-pose yüz noktaları (varsa)
+
 Kullanım:
     python tools/h3_accuracy.py
     python tools/h3_accuracy.py --videolar normal kenarda
@@ -16,16 +21,20 @@ import numpy as np
 import pandas as pd
 
 
-def load_pair(name, sonuclar, kareler):
+METHODS = {"kameraya_bakiyor": "MediaPipe", "klasik_bakiyor": "Haar+Otsu (klasik)",
+           "yolo_bakiyor": "YOLO-pose"}
+
+
+def load_pair(name, sonuclar, kareler, col="kameraya_bakiyor"):
     s = pd.read_csv(os.path.join(sonuclar, name, "kalite.csv"))
-    if "kameraya_bakiyor" not in s.columns:
-        raise SystemExit(f"{name}: kalite.csv'de kameraya_bakiyor yok (analyze_video --no-gaze ile mi üretildi?)")
+    if col not in s.columns:
+        return None
     lab = pd.read_csv(os.path.join(kareler, name, "etiketler.csv"), dtype=str)
     lab = lab[lab.kameraya_bakiyor.isin(["e", "h"])]
     s["tk"] = s.t.round().astype(int)
     lab["tk"] = lab.t.astype(float).round().astype(int)
-    m = s[["tk", "kameraya_bakiyor"]].merge(lab[["tk", "kameraya_bakiyor"]], on="tk",
-                                             suffixes=("_sys", "_lab"))
+    m = s[["tk", col]].rename(columns={col: "kameraya_bakiyor"}).merge(
+        lab[["tk", "kameraya_bakiyor"]], on="tk", suffixes=("_sys", "_lab"))
     m["video"] = name
     return m
 
@@ -58,18 +67,26 @@ def main():
         and os.path.exists(os.path.join(args.sonuclar, d, "kalite.csv")))
     if not names:
         raise SystemExit("Hem kalite.csv hem etiketler.csv olan video bulunamadı.")
-    pairs = [load_pair(n, args.sonuclar, args.kareler) for n in names]
-    m = pd.concat(pairs, ignore_index=True)
-    if m.empty:
+    rows = []
+    for col, label in METHODS.items():
+        pairs = [(n, load_pair(n, args.sonuclar, args.kareler, col)) for n in names]
+        pairs = [(n, p) for n, p in pairs if p is not None and len(p)]
+        if not pairs:
+            continue
+        m = pd.concat([p for _, p in pairs], ignore_index=True)
+        rows.append(dict(yontem=label, **report(m, "TÜMÜ")))
+        rows += [dict(yontem=label, **report(p, n)) for n, p in pairs]
+    if not rows:
         raise SystemExit("Göz teması etiketlenmiş kare yok (label_frames.py ile e/h girin).")
-    rows = [report(m, "TÜMÜ")] + [report(p, n) for n, p in zip(names, pairs) if len(p)]
     res = pd.DataFrame(rows)
     out = os.path.join(args.sonuclar, "h3_dogruluk.csv")
     res.to_csv(out, index=False, float_format="%.3f", encoding="utf-8")
     print(res.to_string(index=False, float_format=lambda v: f"{v:.3f}"))
-    acc = res.iloc[0].dogruluk_kararli
-    print(f"\nKameraya bakma tespiti doğruluğu: %{100 * acc:.1f} -> hedef ≥ %85: "
-          f"{'SAĞLANDI' if acc >= 0.85 else 'henüz sağlanmadı'}")
+    print()
+    for _, r in res[res.video == "TÜMÜ"].iterrows():
+        acc = r.dogruluk_kararli
+        print(f"{r.yontem:<20} doğruluk %{100 * acc:.1f} -> hedef ≥ %85: "
+              f"{'SAĞLANDI' if acc >= 0.85 else 'henüz sağlanmadı'}")
     print(f"Kaydedildi: {out}")
 
 

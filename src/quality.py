@@ -1,9 +1,13 @@
 """H2 – Görüntü kalitesi modülü.
 
 Ders konularıyla eşleşme:
-  * Histogram / histogram eşitleme -> yüz bölgesinde ışık analizi, düşük ışıkta iyileştirme
-  * Laplace filtresi (varyans)     -> netlik ölçümü
-  * Haar Cascade                   -> yüz tespiti, kadraj kontrolü
+  * Ders 2/4 renk uzayları         -> Lab'da renk sıcaklığı (sarı/mavi baskın) uyarısı,
+                                      YCrCb'de ten rengi oranı (Haar yanlış pozitif elemesi)
+  * Ders 6 histogram / eşitleme    -> yüz bölgesinde ışık analizi, düşük ışıkta iyileştirme
+  * Ders 9 kenar (Laplace, Sobel)  -> netlik ölçümü (Laplace varyansı, Tenengrad)
+  * Ders 10 eşikleme (Otsu)        -> arka plandaki parlak bölge / pencere tespiti
+  * Ders 11 morfoloji              -> parlak bölge maskesinin açma/kapama ile temizlenmesi
+  * Ders 12 Haar Cascade           -> yüz tespiti, kadraj kontrolü
 
 Tek bir kareyi analiz eder; video düzeyindeki işler analyze_video.py içindedir.
 Raporlar iç duygu değil, gözlenebilir görüntü özellikleri üzerinedir.
@@ -39,6 +43,14 @@ class QualityConfig:
     center_y: float = 0.42           # Haar kutusu yalnız yüzü kapsar; iyi kadrajda yüz merkezi biraz yukarıdadır
     center_tol_x: float = 0.17
     center_tol_y: float = 0.17
+    # --- Arka planda parlak bölge (Otsu + morfoloji)
+    window_min_t: int = 230          # Otsu eşiği bundan düşükse bu kullanılır (yalnız gerçekten parlak alan)
+    window_ratio: float = 0.08       # parlak bölge / arka plan alanı
+    # --- Renk sıcaklığı (Lab, tüm karenin ortalama b* ve a* sapması; 0 = nötr)
+    warm_b: float = 22.0             # b* > +22 -> sarı/turuncu baskın
+    cool_b: float = -12.0            # b* < -12 -> mavi baskın
+    # --- Ten rengi (YCrCb) – Haar adaylarını seçerken
+    skin_min_ratio: float = 0.15
     # --- Haar
     haar_scale: float = 1.1
     haar_neighbors: int = 5
@@ -59,6 +71,9 @@ WARNINGS = {
     "BACKLIGHT": ("isik", "Arkadan ışık var: yüz arka plandan karanlık"),
     "UNEVEN_L":  ("isik", "Işık yüzün sol tarafında (görüntüde) yetersiz"),
     "UNEVEN_R":  ("isik", "Işık yüzün sağ tarafında (görüntüde) yetersiz"),
+    "WINDOW":    ("isik", "Arka planda çok parlak bir alan var (pencere / lamba)"),
+    "WARM":      ("isik", "Görüntü sarı/turuncu tonlu (sıcak ışık)"),
+    "COOL":      ("isik", "Görüntü mavi tonlu (soğuk ışık)"),
     "BLUR":      ("netlik", "Görüntü bulanık"),
 }
 CATEGORIES = ("isik", "netlik", "kadraj")
@@ -78,11 +93,27 @@ def load_cascade() -> cv2.CascadeClassifier:
     raise FileNotFoundError(f"{CASCADE_NAME} bulunamadı. models/ klasörüne koyun.")
 
 
-def detect_face(gray: np.ndarray, cascade: cv2.CascadeClassifier, cfg: QualityConfig):
+def skin_ratio(frame_bgr: np.ndarray, box=None) -> float:
+    """YCrCb uzayında ten rengi aralığındaki piksel oranı (Cr 133-173, Cb 77-127)."""
+    if box is not None:
+        x, y, w, h = box
+        frame_bgr = frame_bgr[y:y + h, x:x + w]
+    if frame_bgr.size == 0:
+        return 0.0
+    ycrcb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2YCrCb)
+    mask = cv2.inRange(ycrcb, (0, 133, 77), (255, 173, 127))
+    return float((mask > 0).mean())
+
+
+def detect_face(gray: np.ndarray, cascade: cv2.CascadeClassifier, cfg: QualityConfig,
+                frame_bgr: np.ndarray | None = None):
     """En büyük yüzü (x, y, w, h) döndürür, yoksa None.
 
     Tespit histogramı eşitlenmiş görüntüde yapılır; karanlık karelerde yüzü
     kaçırmamak için (ölçümler yine orijinal görüntü üzerinden alınır).
+    Renkli kare verilirse, ten rengi oranı yeterli olan adaylar tercih edilir
+    (Haar'ın yüze benzeyen dokulardaki yanlış pozitiflerini azaltmak için). Hiçbir
+    aday yeterli değilse (ör. çok karanlık / renksiz ışık) en büyük aday kullanılır.
     """
     eq = cv2.equalizeHist(gray)
     min_side = max(24, int(gray.shape[0] * cfg.haar_min_rel))
@@ -91,11 +122,48 @@ def detect_face(gray: np.ndarray, cascade: cv2.CascadeClassifier, cfg: QualityCo
                                      minSize=(min_side, min_side))
     if len(faces) == 0:
         return None
-    return tuple(int(v) for v in max(faces, key=lambda f: f[2] * f[3]))
+    faces = [tuple(int(v) for v in f) for f in faces]
+    if frame_bgr is not None and len(faces) > 1:
+        skin = [f for f in faces if skin_ratio(frame_bgr, f) >= cfg.skin_min_ratio]
+        faces = skin or faces
+    return max(faces, key=lambda f: f[2] * f[3])
 
 
 def laplace_var(gray: np.ndarray) -> float:
+    """Laplace (ikinci türev) yanıtının varyansı: kenar az -> bulanık."""
     return float(cv2.Laplacian(gray, cv2.CV_64F).var())
+
+
+def tenengrad(gray: np.ndarray) -> float:
+    """Sobel gradyan büyüklüğünün karesinin ortalaması (birinci türev tabanlı netlik)."""
+    gx = cv2.Sobel(gray, cv2.CV_64F, 1, 0, ksize=3)
+    gy = cv2.Sobel(gray, cv2.CV_64F, 0, 1, ksize=3)
+    return float((gx * gx + gy * gy).mean())
+
+
+def bright_region_mask(gray: np.ndarray, cfg: QualityConfig) -> tuple[np.ndarray, int]:
+    """Otsu eşiklemesiyle parlak bölge maskesi; açma + kapama ile temizlenir.
+
+    Otsu iki sınıfı (koyu / açık) en iyi ayıran eşiği bulur. Sadece gerçekten
+    parlak alanları (pencere, lamba) almak için eşik en az window_min_t yapılır.
+    Açma küçük parlak lekeleri siler, kapama pencere içindeki boşlukları doldurur.
+    """
+    small = cv2.resize(gray, (160, max(1, int(160 * gray.shape[0] / gray.shape[1]))))
+    t_otsu, _ = cv2.threshold(small, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    t = max(int(t_otsu), cfg.window_min_t)
+    _, mask = cv2.threshold(small, t, 255, cv2.THRESH_BINARY)
+    se = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, se)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, se)
+    mask = cv2.resize(mask, (gray.shape[1], gray.shape[0]), interpolation=cv2.INTER_NEAREST)
+    return mask, int(t_otsu)
+
+
+def color_cast(frame_bgr: np.ndarray) -> tuple[float, float]:
+    """Lab uzayında ortalama a* (yeşil-kırmızı) ve b* (mavi-sarı) sapması.
+    OpenCV 8 bit Lab'da a ve b 128 merkezlidir; 0 nötr (gri dünya varsayımı)."""
+    lab = cv2.cvtColor(cv2.resize(frame_bgr, (160, 120)), cv2.COLOR_BGR2LAB)
+    return float(lab[:, :, 1].mean() - 128), float(lab[:, :, 2].mean() - 128)
 
 
 def analyze_frame(frame_bgr: np.ndarray, cascade: cv2.CascadeClassifier,
@@ -108,10 +176,19 @@ def analyze_frame(frame_bgr: np.ndarray, cascade: cv2.CascadeClassifier,
          "clipped": np.nan, "bg_brightness": float(gray.mean()),
          "lr_diff": np.nan, "laplace": np.nan,
          "frame_laplace": laplace_var(cv2.resize(gray, (320, int(320 * H / W)))),
-         "face_h": np.nan, "dx": np.nan, "dy": np.nan}
+         "face_h": np.nan, "dx": np.nan, "dy": np.nan,
+         "tenengrad": np.nan, "skin": np.nan, "window_ratio": 0.0, "otsu_t": np.nan}
+    r["lab_a"], r["lab_b"] = color_cast(frame_bgr)
     codes: list[str] = []
 
-    face = detect_face(gray, cascade, cfg)
+    face = detect_face(gray, cascade, cfg, frame_bgr)
+    # Parlak bölge (pencere / lamba): yüz dışındaki alanda
+    bmask, r["otsu_t"] = bright_region_mask(gray, cfg)
+    bg = np.ones_like(gray, dtype=bool)
+    if face is not None:
+        x, y, w, h = face
+        bg[y:y + h, x:x + w] = False
+    r["window_ratio"] = float((bmask[bg] > 0).mean()) if bg.any() else 0.0
     if face is None:
         # Öncelik: karanlık ve bulanıklık, yüzü bulamamamızın sebebi olabilir.
         # Çok karanlık karede Laplace varyansı zaten düşüktür; o zaman bulanıklık denmez.
@@ -137,6 +214,8 @@ def analyze_frame(frame_bgr: np.ndarray, cascade: cv2.CascadeClassifier,
         scale = cfg.face_norm_width / w
         roi_n = cv2.resize(roi, (cfg.face_norm_width, max(1, int(h * scale))))
         r["laplace"] = laplace_var(roi_n)
+        r["tenengrad"] = tenengrad(roi_n)
+        r["skin"] = skin_ratio(frame_bgr, face)
         # Kadraj
         r["face_h"] = h / H
         r["dx"] = (x + w / 2) / W - cfg.center_x
@@ -154,6 +233,8 @@ def analyze_frame(frame_bgr: np.ndarray, cascade: cv2.CascadeClassifier,
             codes.append("UNEVEN_R")
         if r["laplace"] < cfg.blur_var:
             codes.append("BLUR")
+        if r["window_ratio"] > cfg.window_ratio:
+            codes.append("WINDOW")
         if r["face_h"] < cfg.face_min_h:
             codes.append("TOO_SMALL")
         elif r["face_h"] > cfg.face_max_h:
@@ -166,6 +247,11 @@ def analyze_frame(frame_bgr: np.ndarray, cascade: cv2.CascadeClassifier,
             codes.append("OFF_UP")
         elif r["dy"] > cfg.center_tol_y:
             codes.append("OFF_DOWN")
+    # Renk sıcaklığı yüz olsun olmasın tüm kareden (Lab b*)
+    if r["lab_b"] > cfg.warm_b:
+        codes.append("WARM")
+    elif r["lab_b"] < cfg.cool_b:
+        codes.append("COOL")
 
     r["codes"] = codes
     for cat in CATEGORIES:

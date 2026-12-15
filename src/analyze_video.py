@@ -1,7 +1,11 @@
 """Prova videosunu saniyede bir kare örnekleyerek analiz eder.
 
-Modüller: H2 görüntü kalitesi (quality.py) + H3 göz teması ve baş pozu (gaze.py, MediaPipe).
-H3, models/face_landmarker.task varsa otomatik çalışır; --no-gaze ile kapatılır.
+Modüller:
+  H2 görüntü kalitesi (quality.py) – histogram, Laplace/Sobel, Otsu+morfoloji, Lab, Haar
+  İyileştirme (enhance.py) – karanlık/bulanık karede gama, CLAHE, keskinleştirme; analiz
+      modellerine iyileştirilmiş kare verilir (--no-enhance ile kapatılır)
+  H3 klasik (eyes_classic.py) – Haar göz + Otsu göz bebeği
+  H3 derin (gaze.py, MediaPipe) – models/face_landmarker.task varsa otomatik; --no-gaze kapatır
 
 Kullanım:
     python src/analyze_video.py --video videolar/prova1.mp4 --out sonuclar/prova1
@@ -12,6 +16,7 @@ Kullanım:
     zaman_cizelgesi.png parlaklık, netlik, baş açıları ve uyarı bantları
     ornek_kareler.png   her sorun türü için en kötü kare (kutulu)
     hist_esitleme.png   en karanlık kare: histogram eşitleme öncesi / sonrası
+    iyilestirme.png     en karanlık ve en bulanık kare: gama, CLAHE, keskinleştirme karşılaştırması
     ozet.txt            adaya yönelik Türkçe özet ve zaman aralıkları
 
 Fonksiyonlar Streamlit arayüzünden (H5) de aynen çağrılacak.
@@ -33,7 +38,10 @@ import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from quality import (CATEGORIES, WARNINGS, QualityConfig, analyze_frame,  # noqa: E402
-                     draw_overlay, enhance_low_light, load_cascade)
+                     draw_overlay, enhance_low_light, laplace_var, load_cascade)
+from enhance import (anonymize_face, auto_enhance, contrast_stretch,  # noqa: E402
+                     gamma_correct, unsharp_mask)
+from eyes_classic import ClassicEyeAnalyzer, draw_eyes  # noqa: E402
 
 CAT_NAMES = {"isik": "Işık", "netlik": "Netlik", "kadraj": "Kadraj"}
 
@@ -68,10 +76,15 @@ def _make_gaze(gaze):
 
 
 def analyze_video(path: str, cfg: QualityConfig | None = None, step_s: float = 1.0,
-                  keep_frames: bool = True, gaze: bool | None = None):
-    """Videoyu analiz eder. (DataFrame, {t: kare}) döndürür."""
+                  keep_frames: bool = True, gaze: bool | None = None, enhance: bool = True):
+    """Videoyu analiz eder. (DataFrame, {t: kare}) döndürür.
+
+    enhance=True: kalite modülünün karanlık/bulanık dediği karelerde göz analizlerine
+    iyileştirilmiş kare verilir (kalite ölçümleri her zaman orijinal kareden alınır).
+    """
     cfg = cfg or QualityConfig()
     cascade = load_cascade()
+    eyes = ClassicEyeAnalyzer()
     ga = _make_gaze(gaze)
     rows, frames = [], {}
     try:
@@ -80,8 +93,11 @@ def analyze_video(path: str, cfg: QualityConfig | None = None, step_s: float = 1
             face = r.pop("face")
             codes = r.pop("codes")
             r.update(t=t, face=face, kodlar=";".join(codes))
+            model_frame, steps = auto_enhance(frame, codes) if enhance else (frame, "")
+            r["iyilestirme"] = steps
+            r.update(eyes.analyze(cv2.cvtColor(model_frame, cv2.COLOR_BGR2GRAY), face))
             if ga is not None:
-                g = ga.analyze(frame)
+                g = ga.analyze(model_frame)
                 g.pop("landmarks", None)
                 g["mp_yuz"] = g.pop("face_found")
                 r.update(g)
@@ -202,6 +218,9 @@ def summary_text(df: pd.DataFrame, video_name: str = "") -> str:
         "OFF_UP": "Kamerayı biraz yukarı eğ ya da otur pozisyonunu ayarla.",
         "OFF_DOWN": "Kamerayı göz hizasına getir.",
         "NO_FACE": "Yüzünün sürekli kamerada görünmesine dikkat et.",
+        "WINDOW": "Arkandaki pencereyi perdeyle kapat ya da kameranın açısını değiştir.",
+        "WARM": "Sarı ışık görüntüyü turuncuya çeviriyor; beyaz (gün ışığı) bir lamba dene.",
+        "COOL": "Görüntü mavi tonlu; ekran ışığı yerine ortam ışığını artır.",
     }
     for tip in g_tips:
         lines.append(f"  • {tip}")
@@ -278,7 +297,9 @@ def _scaled_result(row, orig_w):
     return {"face": face, "codes": [c for c in row.kodlar.split(";") if c]}
 
 
-def plot_examples(df: pd.DataFrame, frames: dict, out_path: str):
+def plot_examples(df: pd.DataFrame, frames: dict, out_path: str, anonim: bool = False):
+    """Her sorun türü için örnek kare. anonim=True: yüz Gauss ile bulanıklaştırılır
+    (raporda / sunumda paylaşılacak görseller için; ders 8 + ders 12 anonimleştirme)."""
     picks = [("İyi kare", df[df.kodlar == ""].sort_values("laplace", ascending=False))]
     picks.append(("En karanlık", df[df.isik_sorun == 1].sort_values("brightness")))
     picks.append(("En bulanık", df[df.netlik_sorun == 1].sort_values("laplace")))
@@ -290,7 +311,12 @@ def plot_examples(df: pd.DataFrame, frames: dict, out_path: str):
     axes = np.atleast_1d(axes)
     for ax, (title, row) in zip(axes, panels):
         img, orig_w = frames[row.t]
-        vis = draw_overlay(img, _scaled_result(row, orig_w))
+        res = _scaled_result(row, orig_w)
+        if anonim:
+            img = anonymize_face(img, res["face"])
+        elif isinstance(row.get("eyes"), list):
+            img = draw_eyes(img, {"eyes": row.eyes}, 640 / orig_w)
+        vis = draw_overlay(img, res)
         ax.imshow(cv2.cvtColor(vis, cv2.COLOR_BGR2RGB))
         ax.set_title(f"{title} ({fmt_t(row.t)})", fontsize=10)
         ax.axis("off")
@@ -320,16 +346,55 @@ def plot_hist_eq(df: pd.DataFrame, frames: dict, out_path: str):
     plt.close(fig)
 
 
+def plot_enhance(df: pd.DataFrame, frames: dict, out_path: str):
+    """En karanlık ve en bulanık karede klasik iyileştirme yöntemlerinin karşılaştırması."""
+    rows = []
+    eff = df.brightness.fillna(df.bg_brightness)
+    img, _ = frames[df.loc[eff.idxmin()].t]
+    rows.append(("Karanlık", img, [
+        ("Orijinal", img),
+        ("Kontrast germe (ders 5)", contrast_stretch(img)),
+        ("Gama (ders 5)", gamma_correct(img)),
+        ("Hist. eşitleme (ders 6)", enhance_low_light(img)),
+        ("CLAHE (ders 6)", enhance_low_light(img, "clahe")),
+    ]))
+    sharp = df.laplace.fillna(df.frame_laplace)
+    img, _ = frames[df.loc[sharp.idxmin()].t]
+    rows.append(("Bulanık", img, [
+        ("Orijinal", img),
+        ("Keskinleştirme maskesi 3×3 (ders 7)", cv2.filter2D(
+            img, -1, np.array([[0, -1, 0], [-1, 5, -1], [0, -1, 0]], np.float32))),
+        ("Unsharp mask (ders 7)", unsharp_mask(img, 1.5, 2.0)),
+        ("Gauss + unsharp (ders 7-8)", unsharp_mask(cv2.GaussianBlur(img, (3, 3), 0), 1.5, 2.0)),
+    ]))
+    ncol = max(len(r[2]) for r in rows)
+    fig, axes = plt.subplots(len(rows), ncol, figsize=(3.2 * ncol, 2.8 * len(rows)))
+    for i, (name, _, panels) in enumerate(rows):
+        for j in range(ncol):
+            ax = axes[i, j]
+            ax.axis("off")
+            if j < len(panels):
+                title, im = panels[j]
+                g = cv2.cvtColor(im, cv2.COLOR_BGR2GRAY)
+                ax.imshow(cv2.cvtColor(im, cv2.COLOR_BGR2RGB))
+                ax.set_title(f"{title}\nort. {g.mean():.0f} · Laplace {laplace_var(g):.0f}",
+                             fontsize=8)
+    fig.tight_layout()
+    fig.savefig(out_path, dpi=110)
+    plt.close(fig)
+
+
 def run(video: str, out: str, cfg: QualityConfig | None = None,
-        gaze: bool | None = None) -> pd.DataFrame:
+        gaze: bool | None = None, enhance: bool = True, anonim: bool = False) -> pd.DataFrame:
     cfg = cfg or QualityConfig()
     os.makedirs(out, exist_ok=True)
-    df, frames = analyze_video(video, cfg, gaze=gaze)
-    df.drop(columns=["face"]).to_csv(os.path.join(out, "kalite.csv"), index=False,
-                                     float_format="%.3f", encoding="utf-8")
+    df, frames = analyze_video(video, cfg, gaze=gaze, enhance=enhance)
+    df.drop(columns=["face", "eyes"], errors="ignore").to_csv(
+        os.path.join(out, "kalite.csv"), index=False, float_format="%.3f", encoding="utf-8")
     plot_timeline(df, cfg, os.path.join(out, "zaman_cizelgesi.png"))
-    plot_examples(df, frames, os.path.join(out, "ornek_kareler.png"))
+    plot_examples(df, frames, os.path.join(out, "ornek_kareler.png"), anonim=anonim)
     plot_hist_eq(df, frames, os.path.join(out, "hist_esitleme.png"))
+    plot_enhance(df, frames, os.path.join(out, "iyilestirme.png"))
     text = summary_text(df, f"({os.path.basename(video)})")
     with open(os.path.join(out, "ozet.txt"), "w", encoding="utf-8") as f:
         f.write(text + "\n")
@@ -341,10 +406,14 @@ def main():
     ap.add_argument("--video", required=True)
     ap.add_argument("--out", help="Çıktı klasörü (varsayılan: sonuclar/<video adı>)")
     ap.add_argument("--no-gaze", action="store_true", help="H3 göz teması analizini kapat")
+    ap.add_argument("--no-enhance", action="store_true",
+                    help="karanlık/bulanık karelerde iyileştirmeyi kapat")
+    ap.add_argument("--anonim", action="store_true", help="örnek karelerde yüzü bulanıklaştır")
     args = ap.parse_args()
     out = args.out or os.path.join("sonuclar", os.path.splitext(os.path.basename(args.video))[0])
     t0 = time.perf_counter()
-    df = run(args.video, out, gaze=False if args.no_gaze else None)
+    df = run(args.video, out, gaze=False if args.no_gaze else None,
+             enhance=not args.no_enhance, anonim=args.anonim)
     elapsed = time.perf_counter() - t0
     with open(os.path.join(out, "ozet.txt"), encoding="utf-8") as f:
         print(f.read())
