@@ -35,7 +35,7 @@ import pandas as pd
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "src"))
-from gaze import CALIB_PATH, GazeAnalyzer, GazeConfig  # noqa: E402
+from gaze import BLENDSHAPES, CALIB_PATH, EYE_LOOK, GazeAnalyzer, GazeConfig  # noqa: E402
 
 
 def read_annotations(person_dir):
@@ -65,6 +65,27 @@ def gt_angles(fc, gt):
     ch, cv = _hv(c)
     total = math.degrees(math.acos(float(np.clip(np.dot(g, c), -1, 1))))
     return gh - ch, gv - cv, total
+
+
+FEAT_H = ["yaw", "eye_h"] + list(EYE_LOOK)
+FEAT_V = ["pitch", "eye_v"] + list(EYE_LOOK)
+
+
+def _X(df, feats):
+    cols = [df[f] - 0.5 if f in ("eye_h", "eye_v") else df[f] for f in feats]
+    return np.c_[tuple(cols) + (np.ones(len(df)),)]
+
+
+def fit_ext(df):
+    """Genişletilmiş model: baş açısı + göz bebeği oranı + MediaPipe eyeLook* katsayıları."""
+    wh = np.linalg.lstsq(_X(df, FEAT_H), df.gt_h, rcond=None)[0]
+    wv = np.linalg.lstsq(_X(df, FEAT_V), df.gt_v, rcond=None)[0]
+    return {"ozellik_h": FEAT_H, "w_h": [float(v) for v in wh],
+            "ozellik_v": FEAT_V, "w_v": [float(v) for v in wv]}
+
+
+def predict_ext(df, k):
+    return _X(df, k["ozellik_h"]) @ np.array(k["w_h"]), _X(df, k["ozellik_v"]) @ np.array(k["w_v"])
 
 
 def fit(df):
@@ -128,7 +149,8 @@ def main():
                          "yaw": r["yaw"], "pitch": r["pitch"], "eye_h": r["eye_h"],
                          "eye_v": r["eye_v"], "blink": r["blink"],
                          "kalibrasyonsuz": r["kameraya_bakiyor"],
-                         "gt_h": gh, "gt_v": gv, "gt_aci": total})
+                         "gt_h": gh, "gt_v": gv, "gt_aci": total,
+                         **{k: r[k] for k in BLENDSHAPES}})
             if (i + 1) % 200 == 0:
                 print(f"  {i + 1}/{len(samples)}")
     df = pd.DataFrame(rows)
@@ -138,35 +160,41 @@ def main():
         raise SystemExit("Değerlendirme için yeterli kare yok.")
 
     # Bir kişiyi dışarıda bırak çapraz doğrulama
-    found["pred_h"] = np.nan
-    found["pred_v"] = np.nan
+    found = found.dropna(subset=list(EYE_LOOK))
+    for c in ("pred_h", "pred_v", "pred2_h", "pred2_v"):
+        found[c] = np.nan
     for p in people:
         test = found.kisi == p
         if test.sum() == 0 or (~test).sum() < 10:
             continue
-        k = fit(found[~test])
-        ph, pv = predict(found[test], k)
+        ph, pv = predict(found[test], fit(found[~test]))
         found.loc[test, "pred_h"] = ph
         found.loc[test, "pred_v"] = pv
+        ph, pv = predict_ext(found[test], fit_ext(found[~test]))
+        found.loc[test, "pred2_h"] = ph
+        found.loc[test, "pred2_v"] = pv
     ev = found.dropna(subset=["pred_h"]).copy()
     err_h = (ev.pred_h - ev.gt_h).abs()
     err_v = (ev.pred_v - ev.gt_v).abs()
     ev["pred_aci"] = np.hypot(ev.pred_h, ev.pred_v)
     print("\nAçı hatası (bir kişiyi dışarıda bırak):")
-    print(f"  yatay ortalama mutlak hata {err_h.mean():.1f}°, dikey {err_v.mean():.1f}°, "
-          f"toplam açı korelasyonu r={np.corrcoef(ev.pred_aci, ev.gt_aci)[0, 1]:.2f}")
+    ev["pred2_aci"] = np.hypot(ev.pred2_h, ev.pred2_v)
+    print(f"  basit model       : yatay ortalama mutlak hata {err_h.mean():.1f}°, dikey {err_v.mean():.1f}°")
+    print(f"  genişletilmiş     : yatay {(ev.pred2_h - ev.gt_h).abs().mean():.1f}°, "
+          f"dikey {(ev.pred2_v - ev.gt_v).abs().mean():.1f}°")
 
     y_true = ev.gt_aci <= tol
     print(f"\n'Kameraya bakıyor' (gerçek açı ≤ {tol:.0f}°): pozitif oran %{100 * y_true.mean():.1f}")
     nb = ev[(ev.blink == 0)]
     binary_report(nb.gt_aci <= tol, nb.kalibrasyonsuz == 1, "Kalibrasyonsuz eşikler")
-    binary_report(nb.gt_aci <= tol, nb.pred_aci <= tol, "Kalibrasyonlu (çapraz doğrulama)")
+    binary_report(nb.gt_aci <= tol, nb.pred_aci <= tol, "Basit kalibrasyon (çapraz doğr.)")
+    binary_report(nb.gt_aci <= tol, nb.pred2_aci <= tol, "Genişletilmiş kalib. (çapraz doğr.)")
 
     os.makedirs(os.path.dirname(args.out), exist_ok=True)
     found.to_csv(args.out, index=False, float_format="%.3f", encoding="utf-8")
     print(f"\nGörüntü başına sonuçlar: {args.out}")
     if args.save:
-        k = {key: float(v) for key, v in fit(found).items()}
+        k = fit_ext(found)
         k.update({"kaynak": "MPIIFaceGaze", "kare_sayisi": int(len(found)), "kisi": len(people)})
         with open(CALIB_PATH, "w", encoding="utf-8") as f:
             json.dump(k, f, indent=2, ensure_ascii=False)

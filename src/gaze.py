@@ -38,7 +38,9 @@ EYES = {
 # Kayıt için seçilen blendshape'ler (H4'te gülümseme karşılaştırması için de kullanılacak)
 BLENDSHAPES = ("eyeBlinkLeft", "eyeBlinkRight", "eyeLookInLeft", "eyeLookOutLeft",
                "eyeLookInRight", "eyeLookOutRight", "eyeLookUpLeft", "eyeLookDownLeft",
-               "mouthSmileLeft", "mouthSmileRight")
+               "eyeLookUpRight", "eyeLookDownRight", "mouthSmileLeft", "mouthSmileRight")
+# Kalibrasyonda kullanılan göz yönü katsayıları (MediaPipe blendshape)
+EYE_LOOK = tuple(b for b in BLENDSHAPES if b.startswith("eyeLook"))
 
 
 @dataclass
@@ -96,9 +98,16 @@ def load_calibration(path: str = CALIB_PATH):
 def gaze_angles(row: dict, calib: dict):
     """Kalibrasyon katsayılarıyla tahmini bakış açısı (yatay, dikey), derece.
 
-    gaze_h = a_h * yaw + b_h * (eye_h - 0.5) + c_h ;  gaze_v = a_v * pitch + b_v * (eye_v - 0.5) + c_v
+    Basit model: gaze_h = a_h * yaw + b_h * (eye_h - 0.5) + c_h  (dikey için pitch, eye_v)
+    Genişletilmiş model (calib'de "ozellik_h" varsa): ağırlıklı toplam
+        gaze_h = Σ w_i * özellik_i + sabit, özellikler: yaw, eye_h, eyeLook* katsayıları
     0, 0 = kameraya bakıyor.
     """
+    if "ozellik_h" in calib:
+        def lin(feats, w):
+            return sum(wi * (row[f] - 0.5 if f in ("eye_h", "eye_v") else row[f])
+                       for f, wi in zip(feats, w[:-1])) + w[-1]
+        return lin(calib["ozellik_h"], calib["w_h"]), lin(calib["ozellik_v"], calib["w_v"])
     gh = calib["a_h"] * row["yaw"] + calib["b_h"] * (row["eye_h"] - 0.5) + calib["c_h"]
     gv = calib["a_v"] * row["pitch"] + calib["b_v"] * (row["eye_v"] - 0.5) + calib["c_v"]
     return gh, gv

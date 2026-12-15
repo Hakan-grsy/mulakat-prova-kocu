@@ -43,22 +43,56 @@ python tools/eval_mpiifacegaze.py --root data/MPIIFaceGaze --save
 # FER-2013 bölme (H1): Kaggle'dan indirilen klasör data/fer2013/{train,test}/<sınıf>/
 python tools/prepare_fer2013.py
 
+# H4 ifade tanıma (yerel GPU): 4 PyTorch modeli + YOLO26-cls, sonra karşılaştırma
+python tools/train_expression.py --model hepsi
+python tools/train_yolo_cls.py
+python tools/eval_expression.py      # düşük ışık deneyi, Grad-CAM, karşılaştırma grafiği
+python tools/eval_genki.py           # GENKI-4K gülümseme / gülümsememe (≥ %80)
+
+# YOLO yüz + göz tespiti: otomatik etiketleme, eğitim, Haar ile karşılaştırma
+python tools/yolo_face.py hazirla
+python tools/yolo_face.py egit
+python tools/yolo_face.py karsilastir
+
 # Testler
 python tests/test_quality.py
+python tests/test_classic.py
+python tests/test_gaze.py
 ```
 
 ## Klasörler
 
 | Yol | İçerik |
 |---|---|
-| `src/quality.py` | H2 – kare kalitesi: histogramla ışık, Laplace varyansıyla netlik, Haar Cascade ile yüz/kadraj; histogram eşitleme |
+| `src/quality.py` | H2 – kare kalitesi: histogramla ışık, Laplace/Sobel ile netlik, Otsu + morfolojiyle arka plandaki parlak bölge, Lab ile renk sıcaklığı, Haar Cascade ile yüz/kadraj |
+| `src/enhance.py` | Gama, kontrast germe, Gauss/medyan filtre, keskinleştirme maskesi, yüz anonimleştirme |
+| `src/eyes_classic.py` | H3 klasik – Haar göz + Otsu/morfolojiyle göz bebeği |
 | `src/gaze.py` | H3 – MediaPipe FaceLandmarker: göz bebeği oranları, göz kırpma, baş pozu (yaw/pitch/roll), kameraya bakıyor kararı |
+| `src/yolo_pose.py` | YOLO26-pose: kişi sayısı, baş yönü, omuz eğimi |
+| `src/expression.py` | H4 – ifade modelleri (kendi CNN, ResNet-50, EfficientNet-B0, MobileNetV3), veri artırma, tahmin |
 | `src/analyze_video.py` | Videoyu saniyede 1 kare örnekleyip analiz eder; CSV, grafikler ve Türkçe özet üretir |
 | `tools/` | Veri hazırlama, kayıt, etiketleme ve ölçüm araçları |
 | `tests/` | Yapay görüntülerle birim testleri |
 | `docs/veri_kaynaklari.md` | Kullanılan veri setleri, lisanslar, atıflar |
 | `models/` | Haar Cascade dosyası; MediaPipe modeli ve bakış kalibrasyonu (yerel, depoya girmez) |
 | `data/`, `videolar/`, `sonuclar/` | Yerel veri ve çıktılar (depoya girmez) |
+
+## Ders konuları ile eşleşme
+
+| Ders | Projede |
+|---|---|
+| 2, 4 – Renk uzayları | Lab ile renk sıcaklığı uyarısı, YCrCb ile ten rengi oranı, Y kanalında iyileştirme |
+| 5 – Yoğunluk dönüşümleri | Gama düzeltme, kontrast germe |
+| 6 – Histogram eşitleme | Işık analizi, eşitleme / CLAHE, düşük ışık deneyi |
+| 7 – Konvolüsyon | Keskinleştirme maskesi ile bulanık görüntüyü netleştirme |
+| 8 – Filtreleme | Gauss / medyan gürültü giderme, yüz anonimleştirme |
+| 9 – Kenar bulma | Laplace varyansı ve Sobel (Tenengrad) ile netlik |
+| 10 – Eşikleme | Otsu ile göz bebeği ve arka plandaki parlak bölge |
+| 11 – Morfoloji | Açma / kapama ile maske temizleme |
+| 12 – Haar Cascade | Yüz ve göz tespiti, YOLO ile karşılaştırma |
+| 13 – MediaPipe | Yüz noktaları, iris, baş pozu |
+| Derin öğrenme | CNN, transfer öğrenme, veri artırma, dropout, erken durdurma, Grad-CAM |
+| YOLO | Yüz/göz tespit modeli eğitimi, YOLO-pose ile duruş ve kişi sayısı, YOLO26-cls ile ifade |
 
 ## Hedefler
 
