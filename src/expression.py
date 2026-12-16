@@ -173,11 +173,14 @@ class ExpressionPredictor:
         self.model.to(self.device).eval()
 
     @torch.no_grad()
-    def predict_gray48(self, faces_u8: np.ndarray) -> np.ndarray:
-        """faces_u8: [B,48,48] gri yüz kesitleri -> [B,7] olasılık."""
-        x = torch.from_numpy(np.ascontiguousarray(faces_u8)).to(self.device)
-        logits = self.model(to_model_input(x, self.name))
-        return torch.softmax(logits.float(), 1).cpu().numpy()
+    def predict_gray48(self, faces_u8: np.ndarray, batch: int = 256) -> np.ndarray:
+        """faces_u8: [B,48,48] gri yüz kesitleri -> [B,7] olasılık (bellek için parça parça)."""
+        out = []
+        for i in range(0, len(faces_u8), batch):
+            x = torch.from_numpy(np.ascontiguousarray(faces_u8[i:i + batch])).to(self.device)
+            logits = self.model(to_model_input(x, self.name))
+            out.append(torch.softmax(logits.float(), 1).cpu().numpy())
+        return np.concatenate(out) if out else np.zeros((0, len(self.classes)), np.float32)
 
     def predict_face(self, frame_bgr: np.ndarray, face) -> np.ndarray:
         """Kareden yüz kutusunu (biraz genişletip) kesip tahmin eder."""

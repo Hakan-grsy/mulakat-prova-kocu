@@ -104,7 +104,7 @@ def analyze_video(path: str, cfg: QualityConfig | None = None, step_s: float = 1
     enhance=True: kalite modülünün karanlık/bulanık dediği karelerde göz analizlerine
     iyileştirilmiş kare verilir (kalite ölçümleri her zaman orijinal kareden alınır).
     """
-    cfg = cfg or QualityConfig()
+    cfg = cfg or QualityConfig.default()
     cascade = load_cascade()
     eyes = ClassicEyeAnalyzer()
     ga = _make_gaze(gaze)
@@ -425,7 +425,7 @@ def plot_enhance(df: pd.DataFrame, frames: dict, out_path: str):
 def run(video: str, out: str, cfg: QualityConfig | None = None,
         gaze: bool | None = None, enhance: bool = True, anonim: bool = False,
         yolo: bool | None = None) -> pd.DataFrame:
-    cfg = cfg or QualityConfig()
+    cfg = cfg or QualityConfig.default()
     os.makedirs(out, exist_ok=True)
     df, frames = analyze_video(video, cfg, gaze=gaze, enhance=enhance, yolo=yolo)
     df.drop(columns=["face", "eyes"], errors="ignore").to_csv(

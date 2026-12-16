@@ -56,6 +56,21 @@ class QualityConfig:
     haar_neighbors: int = 5
     haar_min_rel: float = 0.10       # en küçük yüz = kare yüksekliğinin %10'u
 
+    @classmethod
+    def from_file(cls, path: str) -> "QualityConfig":
+        """Kalibre edilmiş eşikleri (models/quality_calib.json) yükler."""
+        import json
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        names = cls.__dataclass_fields__
+        return cls(**{k: v for k, v in data.items() if k in names})
+
+    @classmethod
+    def default(cls) -> "QualityConfig":
+        """models/quality_calib.json varsa kalibre eşikler, yoksa varsayılanlar."""
+        p = os.path.join(ROOT, "models", "quality_calib.json")
+        return cls.from_file(p) if os.path.exists(p) else cls()
+
 
 # Uyarı kodu -> (kategori, kullanıcıya gösterilecek metin)
 WARNINGS = {
@@ -103,6 +118,25 @@ def skin_ratio(frame_bgr: np.ndarray, box=None) -> float:
     ycrcb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2YCrCb)
     mask = cv2.inRange(ycrcb, (0, 133, 77), (255, 173, 127))
     return float((mask > 0).mean())
+
+
+def lr_balance(gray_roi: np.ndarray, bgr_roi: np.ndarray, min_skin: float = 0.15) -> float:
+    """Yüzün sol ve sağ yarısının parlaklık farkı (sol - sağ), yalnız ten pikselleriyle.
+
+    Baş döndüğünde yüz kutusunun bir yanına saç / arka plan girer; düz ortalama bunu
+    "tek taraflı ışık" sanar. Bu yüzden YCrCb ten maskesi uygulanır ve alnın saç
+    olabilecek üst %20'si atılır. Bir yarıda yeterli ten pikseli yoksa (karanlık, renkli
+    ışık) düz ortalamaya dönülür."""
+    h, w = gray_roi.shape
+    g, c = gray_roi[h // 5:], bgr_roi[h // 5:]
+    skin = cv2.inRange(cv2.cvtColor(c, cv2.COLOR_BGR2YCrCb), (0, 133, 77), (255, 173, 127)) > 0
+    halves = []
+    for sl in (slice(0, w // 2), slice(w // 2, w)):
+        m = skin[:, sl]
+        halves.append(g[:, sl][m].mean() if m.mean() >= min_skin else None)
+    if None in halves:
+        return float(g[:, : w // 2].mean() - g[:, w // 2:].mean())
+    return float(halves[0] - halves[1])
 
 
 def detect_face(gray: np.ndarray, cascade: cv2.CascadeClassifier, cfg: QualityConfig,
@@ -159,37 +193,35 @@ def bright_region_mask(gray: np.ndarray, cfg: QualityConfig) -> tuple[np.ndarray
     return mask, int(t_otsu)
 
 
-def color_cast(frame_bgr: np.ndarray) -> tuple[float, float]:
+def color_cast(frame_bgr: np.ndarray, face=None) -> tuple[float, float]:
     """Lab uzayında ortalama a* (yeşil-kırmızı) ve b* (mavi-sarı) sapması.
-    OpenCV 8 bit Lab'da a ve b 128 merkezlidir; 0 nötr (gri dünya varsayımı)."""
+    OpenCV 8 bit Lab'da a ve b 128 merkezlidir; 0 nötr (gri dünya varsayımı).
+    Ten rengi doğal olarak sıcak (b* > 0) olduğundan yüz (genişletilmiş kutu) hesaba
+    katılmaz; kalan alan karenin %25'inden azsa (yüz çok yakın) tüm kare kullanılır.
+    Yalnız yeterince aydınlık pikseller (L > 60) ortalamaya girer."""
+    H, W = frame_bgr.shape[:2]
     lab = cv2.cvtColor(cv2.resize(frame_bgr, (160, 120)), cv2.COLOR_BGR2LAB)
-    return float(lab[:, :, 1].mean() - 128), float(lab[:, :, 2].mean() - 128)
-
-
-def analyze_frame(frame_bgr: np.ndarray, cascade: cv2.CascadeClassifier,
-                  cfg: QualityConfig | None = None) -> dict:
-    """Bir kare için ölçümler + uyarı kodları + kategori bayrakları."""
-    cfg = cfg or QualityConfig()
-    gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
-    H, W = gray.shape
-    r = {"face": None, "brightness": np.nan, "brightness_std": np.nan,
-         "clipped": np.nan, "bg_brightness": float(gray.mean()),
-         "lr_diff": np.nan, "laplace": np.nan,
-         "frame_laplace": laplace_var(cv2.resize(gray, (320, int(320 * H / W)))),
-         "face_h": np.nan, "dx": np.nan, "dy": np.nan,
-         "tenengrad": np.nan, "skin": np.nan, "window_ratio": 0.0, "otsu_t": np.nan}
-    r["lab_a"], r["lab_b"] = color_cast(frame_bgr)
-    codes: list[str] = []
-
-    face = detect_face(gray, cascade, cfg, frame_bgr)
-    # Parlak bölge (pencere / lamba): yüz dışındaki alanda
-    bmask, r["otsu_t"] = bright_region_mask(gray, cfg)
-    bg = np.ones_like(gray, dtype=bool)
+    mask = np.ones((120, 160), bool)
     if face is not None:
         x, y, w, h = face
-        bg[y:y + h, x:x + w] = False
-    r["window_ratio"] = float((bmask[bg] > 0).mean()) if bg.any() else 0.0
-    if face is None:
+        sx, sy = 160 / W, 120 / H
+        x0, x1 = int((x - 0.3 * w) * sx), int((x + 1.3 * w) * sx)
+        y0, y1 = int((y - 0.4 * h) * sy), int((y + 1.3 * h) * sy)
+        mask[max(0, y0):max(0, y1), max(0, x0):max(0, x1)] = False
+        if mask.mean() < 0.25:
+            mask[:] = True
+    # Koyu pikseller renk sapmasını göstermez (çarpımsal renkli ışık siyahı değiştirmez)
+    lit = mask & (lab[:, :, 0] > 60)
+    if lit.sum() >= 0.05 * mask.size:
+        mask = lit
+    return float(lab[:, :, 1][mask].mean() - 128), float(lab[:, :, 2][mask].mean() - 128)
+
+
+def decide_codes(r: dict, face_found: bool, cfg: QualityConfig) -> list[str]:
+    """Ölçümlerden (r) uyarı kodlarını üretir. Ölçüm ile karar ayrı tutulur ki eşikler
+    kaydedilmiş ölçümler (kalite.csv) üzerinde yeniden kalibre edilebilsin."""
+    codes: list[str] = []
+    if not face_found:
         # Öncelik: karanlık ve bulanıklık, yüzü bulamamamızın sebebi olabilir.
         # Çok karanlık karede Laplace varyansı zaten düşüktür; o zaman bulanıklık denmez.
         if r["bg_brightness"] < cfg.dark_mean * 0.7:
@@ -198,29 +230,6 @@ def analyze_frame(frame_bgr: np.ndarray, cascade: cv2.CascadeClassifier,
             codes.append("BLUR")
         codes.append("NO_FACE")
     else:
-        x, y, w, h = face
-        r["face"] = face
-        roi = gray[y:y + h, x:x + w]
-        # Işık: yüz histogramı
-        r["brightness"] = float(roi.mean())
-        r["brightness_std"] = float(roi.std())
-        r["clipped"] = float((roi >= 250).mean())
-        mask = np.ones_like(gray, dtype=bool)
-        mask[y:y + h, x:x + w] = False
-        r["bg_brightness"] = float(gray[mask].mean()) if mask.any() else r["brightness"]
-        left, right = roi[:, : w // 2], roi[:, w // 2:]
-        r["lr_diff"] = float(left.mean() - right.mean())
-        # Netlik: yüz sabit genişliğe ölçeklenir ki mesafe sonucu etkilemesin
-        scale = cfg.face_norm_width / w
-        roi_n = cv2.resize(roi, (cfg.face_norm_width, max(1, int(h * scale))))
-        r["laplace"] = laplace_var(roi_n)
-        r["tenengrad"] = tenengrad(roi_n)
-        r["skin"] = skin_ratio(frame_bgr, face)
-        # Kadraj
-        r["face_h"] = h / H
-        r["dx"] = (x + w / 2) / W - cfg.center_x
-        r["dy"] = (y + h / 2) / H - cfg.center_y
-
         if r["brightness"] < cfg.dark_mean:
             codes.append("DARK")
         elif r["brightness"] > cfg.bright_mean or r["clipped"] > cfg.clipped_ratio:
@@ -252,7 +261,53 @@ def analyze_frame(frame_bgr: np.ndarray, cascade: cv2.CascadeClassifier,
         codes.append("WARM")
     elif r["lab_b"] < cfg.cool_b:
         codes.append("COOL")
+    return codes
 
+
+def analyze_frame(frame_bgr: np.ndarray, cascade: cv2.CascadeClassifier,
+                  cfg: QualityConfig | None = None) -> dict:
+    """Bir kare için ölçümler + uyarı kodları + kategori bayrakları."""
+    cfg = cfg or QualityConfig()
+    gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
+    H, W = gray.shape
+    r = {"face": None, "brightness": np.nan, "brightness_std": np.nan,
+         "clipped": np.nan, "bg_brightness": float(gray.mean()),
+         "lr_diff": np.nan, "laplace": np.nan,
+         "frame_laplace": laplace_var(cv2.resize(gray, (320, int(320 * H / W)))),
+         "face_h": np.nan, "dx": np.nan, "dy": np.nan,
+         "tenengrad": np.nan, "skin": np.nan, "window_ratio": 0.0, "otsu_t": np.nan}
+    face = detect_face(gray, cascade, cfg, frame_bgr)
+    r["lab_a"], r["lab_b"] = color_cast(frame_bgr, face)
+    # Parlak bölge (pencere / lamba): yüz dışındaki alanda
+    bmask, r["otsu_t"] = bright_region_mask(gray, cfg)
+    bg = np.ones_like(gray, dtype=bool)
+    if face is not None:
+        x, y, w, h = face
+        bg[y:y + h, x:x + w] = False
+    r["window_ratio"] = float((bmask[bg] > 0).mean()) if bg.any() else 0.0
+    if face is not None:
+        x, y, w, h = face
+        r["face"] = face
+        roi = gray[y:y + h, x:x + w]
+        # Işık: yüz histogramı
+        r["brightness"] = float(roi.mean())
+        r["brightness_std"] = float(roi.std())
+        r["clipped"] = float((roi >= 250).mean())
+        mask = np.ones_like(gray, dtype=bool)
+        mask[y:y + h, x:x + w] = False
+        r["bg_brightness"] = float(gray[mask].mean()) if mask.any() else r["brightness"]
+        r["lr_diff"] = lr_balance(roi, frame_bgr[y:y + h, x:x + w])
+        # Netlik: yüz sabit genişliğe ölçeklenir ki mesafe sonucu etkilemesin
+        scale = cfg.face_norm_width / w
+        roi_n = cv2.resize(roi, (cfg.face_norm_width, max(1, int(h * scale))))
+        r["laplace"] = laplace_var(roi_n)
+        r["tenengrad"] = tenengrad(roi_n)
+        r["skin"] = skin_ratio(frame_bgr, face)
+        # Kadraj
+        r["face_h"] = h / H
+        r["dx"] = (x + w / 2) / W - cfg.center_x
+        r["dy"] = (y + h / 2) / H - cfg.center_y
+    codes = decide_codes(r, face is not None, cfg)
     r["codes"] = codes
     for cat in CATEGORIES:
         r[f"{cat}_sorun"] = int(any(WARNINGS[c][0] == cat for c in codes))
