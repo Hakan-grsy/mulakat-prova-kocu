@@ -262,7 +262,7 @@ def cmd_olc(args):
         name = f"bozulma_{p}"
         if not os.path.exists(os.path.join(VID, name + ".mp4")):
             continue
-        df = run(os.path.join(VID, name + ".mp4"), os.path.join(OUT, name), gaze=False, yolo=False)
+        df = run(os.path.join(VID, name + ".mp4"), os.path.join(OUT, name), gaze=False, yolo=False, ifade=False)
         print(f"  {name}: {len(df)} kare")
 
 

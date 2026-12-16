@@ -7,6 +7,9 @@ Modüller:
   H3 klasik (eyes_classic.py) – Haar göz + Otsu göz bebeği
   H3 derin (gaze.py, MediaPipe) – models/face_landmarker.task varsa otomatik; --no-gaze kapatır
   YOLO-pose (yolo_pose.py) – kişi sayısı, baş yönü, omuz eğimi; ultralytics varsa; --no-yolo
+  H4 ifade (expression.py) – FER-2013 ile eğitilmiş CNN; models/ifade/<model>.pt varsa
+      otomatik (varsayılan: kendi CNN, CPU'da ~2 ms/yüz); --no-ifade kapatır, --ifade-model seçer.
+      Raporlanan: gülümseme ve gergin ifade oranı/aralıkları (iç duygu değil, gözlenen ifade).
 
 Kullanım:
     python src/analyze_video.py --video videolar/prova1.mp4 --out sonuclar/prova1
@@ -96,9 +99,40 @@ def _make_yolo(yolo):
         return None
 
 
+def _make_expr(ifade, model_name: str = "cnn"):
+    """ifade=None: models/ifade/<model_name>.pt varsa ifade tanımayı aç (CPU'da)."""
+    if ifade is False:
+        return None
+    try:
+        from expression import MODEL_DIR, ExpressionPredictor
+    except ImportError:
+        if ifade:
+            raise
+        return None
+    path = os.path.join(MODEL_DIR, f"{model_name}.pt")
+    if not os.path.exists(path):
+        if ifade:
+            raise FileNotFoundError(path)
+        return None
+    return ExpressionPredictor(path, device="cpu")
+
+
+def expression_row(ep, frame_bgr, face, smile_p: float = 0.5, tense_p: float = 0.5) -> dict:
+    """Yüz kutusundan ifade olasılıkları ve gözlenebilir ifade grubu."""
+    from expression import CLASSES, CLASSES_TR, GROUP
+    if face is None:
+        return {"ifade": "", "p_gulumseme": np.nan, "p_gergin": np.nan, "ifade_grup": ""}
+    p = ep.predict_face(frame_bgr, face)
+    p_smile = float(p[CLASSES.index("happy")])
+    p_tense = float(sum(p[i] for i, c in enumerate(CLASSES) if GROUP[c] == "gergin"))
+    grup = "gulumseme" if p_smile >= smile_p else "gergin" if p_tense >= tense_p else "notr"
+    return {"ifade": CLASSES_TR[int(p.argmax())], "p_gulumseme": p_smile, "p_gergin": p_tense,
+            "ifade_grup": grup}
+
+
 def analyze_video(path: str, cfg: QualityConfig | None = None, step_s: float = 1.0,
                   keep_frames: bool = True, gaze: bool | None = None, enhance: bool = True,
-                  yolo: bool | None = None):
+                  yolo: bool | None = None, ifade: bool | None = None, ifade_model: str = "cnn"):
     """Videoyu analiz eder. (DataFrame, {t: kare}) döndürür.
 
     enhance=True: kalite modülünün karanlık/bulanık dediği karelerde göz analizlerine
@@ -109,6 +143,7 @@ def analyze_video(path: str, cfg: QualityConfig | None = None, step_s: float = 1
     eyes = ClassicEyeAnalyzer()
     ga = _make_gaze(gaze)
     yp = _make_yolo(yolo)
+    ep = _make_expr(ifade, ifade_model)
     rows, frames = [], {}
     try:
         for t, frame in iter_frames(path, step_s):
@@ -119,11 +154,18 @@ def analyze_video(path: str, cfg: QualityConfig | None = None, step_s: float = 1
             model_frame, steps = auto_enhance(frame, codes) if enhance else (frame, "")
             r["iyilestirme"] = steps
             r.update(eyes.analyze(cv2.cvtColor(model_frame, cv2.COLOR_BGR2GRAY), face))
+            mp_box = None
             if ga is not None:
                 g = ga.analyze(model_frame)
-                g.pop("landmarks", None)
+                pts = g.pop("landmarks", None)
+                if pts is not None:
+                    (x0, y0), (x1, y1) = pts.min(0).astype(int), pts.max(0).astype(int)
+                    mp_box = (max(0, x0), max(0, y0), x1 - x0, y1 - y0)
                 g["mp_yuz"] = g.pop("face_found")
                 r.update(g)
+            if ep is not None:
+                # Haar yüzü bulamazsa MediaPipe yüz noktalarının kutusu kullanılır
+                r.update(expression_row(ep, model_frame, face if face is not None else mp_box))
             if yp is not None:
                 y = yp.analyze(model_frame)
                 y.pop("yolo_kutu", None)
@@ -201,6 +243,32 @@ def gaze_summary(df: pd.DataFrame, head_turn_deg: float = 25.0):
     return lines, tips
 
 
+def expression_summary(df: pd.DataFrame):
+    """Yüz ifadesi özeti: gözlenebilir davranış (gülümseme, gergin ifade), iç duygu değil."""
+    if "ifade_grup" not in df.columns:
+        return [], []
+    valid = df.ifade_grup.fillna("") != ""
+    if valid.sum() == 0:
+        return [], []
+    g = df.ifade_grup[valid]
+    smile, tense = (g == "gulumseme").mean(), (g == "gergin").mean()
+    lines = ["YÜZ İFADESİ",
+             f"Yüzünün görüldüğü {int(valid.sum())} karede: gülümseme %{100 * smile:.0f}, "
+             f"nötr %{100 * (g == 'notr').mean():.0f}, gergin ifade %{100 * tense:.0f}"]
+    for key, label in (("gulumseme", "Gülümsediğin aralıklar"), ("gergin", "İfadenin gerginleştiği aralıklar")):
+        segs = segments((df.ifade_grup == key).tolist(), df.t.tolist(), min_len=3, max_gap=1)
+        if segs:
+            lines.append(f"  • {label}: " + ", ".join(f"{fmt_t(a)}–{fmt_t(b)}" for a, b in segs))
+    tips = []
+    if smile < 0.10:
+        tips.append("Neredeyse hiç gülümsemedin; selamlaşırken ve kendini tanıtırken hafif bir "
+                    "gülümseme daha sıcak bir izlenim bırakır.")
+    if tense > 0.25:
+        tips.append("Kaşların ve dudakların sık sık gergin görünüyor; cevaba başlamadan önce bir "
+                    "nefes alıp yüz kaslarını gevşetmeyi dene.")
+    return lines, tips
+
+
 def summary_text(df: pd.DataFrame, video_name: str = "") -> str:
     n = len(df)
     lines = [f"PROVA VİDEOSU – ANALİZ ÖZETİ {video_name}".strip(),
@@ -215,7 +283,10 @@ def summary_text(df: pd.DataFrame, video_name: str = "") -> str:
         p_lines, p_tips = [], []
     if p_lines:
         lines += p_lines + [""]
-    g_tips = g_tips + p_tips
+    e_lines, e_tips = expression_summary(df)
+    if e_lines:
+        lines += e_lines + [""]
+    g_tips = g_tips + e_tips + p_tips
     lines.append("GÖRÜNTÜ KALİTESİ")
     face_pct = 100 * (~df.kodlar.str.contains("NO_FACE")).mean()
     lines.append(f"Yüzün kadrajda görüldüğü süre: %{face_pct:.0f}")
@@ -305,10 +376,13 @@ def plot_timeline(df: pd.DataFrame, cfg: QualityConfig, out_path: str):
 
     ax = axes[-1]
     colors = {"isik": "#ff7f0e", "netlik": "#2ca02c", "kadraj": "#9467bd", "goz": "#1f77b4",
-              "kisi": "#d62728"}
+              "kisi": "#d62728", "gulumseme": "#bcbd22", "gergin": "#8c564b"}
     bands = [(cat, df[f"{cat}_sorun"].tolist(), CAT_NAMES[cat]) for cat in CATEGORIES]
     if has_gaze:
         bands.append(("goz", (df.kameraya_bakiyor == 0).tolist(), "Göz teması yok"))
+    if "ifade_grup" in df.columns:
+        bands.append(("gulumseme", (df.ifade_grup == "gulumseme").tolist(), "Gülümseme"))
+        bands.append(("gergin", (df.ifade_grup == "gergin").tolist(), "Gergin ifade"))
     if "yolo_kisi" in df.columns:
         bands.append(("kisi", (df.yolo_kisi > 1).tolist(), "Başka kişi"))
     for i, (key, flags, _) in enumerate(bands):
@@ -424,10 +498,12 @@ def plot_enhance(df: pd.DataFrame, frames: dict, out_path: str):
 
 def run(video: str, out: str, cfg: QualityConfig | None = None,
         gaze: bool | None = None, enhance: bool = True, anonim: bool = False,
-        yolo: bool | None = None) -> pd.DataFrame:
+        yolo: bool | None = None, ifade: bool | None = None,
+        ifade_model: str = "cnn") -> pd.DataFrame:
     cfg = cfg or QualityConfig.default()
     os.makedirs(out, exist_ok=True)
-    df, frames = analyze_video(video, cfg, gaze=gaze, enhance=enhance, yolo=yolo)
+    df, frames = analyze_video(video, cfg, gaze=gaze, enhance=enhance, yolo=yolo,
+                               ifade=ifade, ifade_model=ifade_model)
     df.drop(columns=["face", "eyes"], errors="ignore").to_csv(
         os.path.join(out, "kalite.csv"), index=False, float_format="%.3f", encoding="utf-8")
     plot_timeline(df, cfg, os.path.join(out, "zaman_cizelgesi.png"))
@@ -441,7 +517,7 @@ def run(video: str, out: str, cfg: QualityConfig | None = None,
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Prova videosu analizi (H2 kalite + H3 göz teması)")
+    ap = argparse.ArgumentParser(description="Prova videosu analizi (H2 kalite, H3 göz teması, H4 ifade)")
     ap.add_argument("--video", required=True)
     ap.add_argument("--out", help="Çıktı klasörü (varsayılan: sonuclar/<video adı>)")
     ap.add_argument("--no-gaze", action="store_true", help="H3 göz teması analizini kapat")
@@ -449,12 +525,17 @@ def main():
     ap.add_argument("--no-enhance", action="store_true",
                     help="karanlık/bulanık karelerde iyileştirmeyi kapat")
     ap.add_argument("--anonim", action="store_true", help="örnek karelerde yüzü bulanıklaştır")
+    ap.add_argument("--no-ifade", action="store_true", help="H4 yüz ifadesi analizini kapat")
+    ap.add_argument("--ifade-model", default="cnn",
+                    choices=["cnn", "mobilenet_v3", "efficientnet_b0", "resnet50"],
+                    help="models/ifade/ altındaki ifade modeli (varsayılan: kendi CNN)")
     args = ap.parse_args()
     out = args.out or os.path.join("sonuclar", os.path.splitext(os.path.basename(args.video))[0])
     t0 = time.perf_counter()
     df = run(args.video, out, gaze=False if args.no_gaze else None,
              enhance=not args.no_enhance, anonim=args.anonim,
-             yolo=False if args.no_yolo else None)
+             yolo=False if args.no_yolo else None,
+             ifade=False if args.no_ifade else None, ifade_model=args.ifade_model)
     elapsed = time.perf_counter() - t0
     with open(os.path.join(out, "ozet.txt"), encoding="utf-8") as f:
         print(f.read())
