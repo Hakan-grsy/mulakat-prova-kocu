@@ -1,0 +1,15 @@
+# Arayüz yalnız bu bilgisayardan açılır; kullanım istatistiği gönderilmez.
+[server]
+address = "localhost"
+port = 8501
+maxUploadSize = 1024   # MB
+
+[browser]
+gatherUsageStats = false
+serverAddress = "localhost"
+
+[theme]
+base = "light"
+
+[client]
+toolbarMode = "minimal"   # "Deploy" düğmesi gizlenir (uygulama internete açılmaz)

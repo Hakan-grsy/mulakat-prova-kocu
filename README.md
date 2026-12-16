@@ -20,7 +20,18 @@ H3 için MediaPipe yüz noktası modeli `models/face_landmarker.task` olarak ind
 (Google MediaPipe: `face_landmarker/float16/1/face_landmarker.task`, ~3,7 MB). Model yoksa
 analiz yalnızca H2 görüntü kalitesiyle çalışır.
 
-## Kullanım
+## Arayüz (önerilen)
+
+```bash
+streamlit run app.py
+```
+
+Tarayıcıda `http://localhost:8501` açılır. Video yüklenir (ya da `videolar/` klasöründen seçilir),
+**Analizi başlat** ile zaman çizelgeli rapor, öneriler, örnek kareler ve ham veri görüntülenir.
+Arayüz yalnız bu bilgisayarda çalışır (`.streamlit/config.toml`: `address = "localhost"`, kullanım
+istatistiği kapalı); video internete gönderilmez. Sonuçlar `sonuclar/arayuz/` altına kaydedilir.
+
+## Komut satırı
 
 ```bash
 # 1) Kendi prova videonu kaydet (canlı kalite uyarılı; r = kayıt başlat/durdur, q = çık)
@@ -81,6 +92,7 @@ python tests/test_gaze.py
 | `src/yolo_pose.py` | YOLO26-pose: kişi sayısı, baş yönü, omuz eğimi |
 | `src/expression.py` | H4 – ifade modelleri (kendi CNN, ResNet-50, EfficientNet-B0, MobileNetV3), veri artırma, tahmin |
 | `src/analyze_video.py` | Videoyu saniyede 1 kare örnekleyip analiz eder; CSV, grafikler ve Türkçe özet üretir |
+| `app.py` | Yerel Streamlit arayüzü (video yükleme, rapor görüntüleme); analiz motoru `analyze_video.py` |
 | `tools/` | Veri hazırlama, kayıt, etiketleme ve ölçüm araçları |
 | `tests/` | Yapay görüntülerle birim testleri |
 | `docs/veri_kaynaklari.md` | Kullanılan veri setleri, lisanslar, atıflar |
@@ -113,4 +125,4 @@ python tests/test_gaze.py
 | H2 | Görüntü kalitesi modülü | Uyarıların etiketlerle uyumu ≥ %90 | %85,7 (kadraj %91,0, netlik %91,4, ışık %74,5) |
 | H3 | Göz teması ve baş hareketi (MediaPipe) | Kameraya bakma tespiti doğruluğu ≥ %85 | Dengeli doğruluk %81,8 (Columbia), %82,9 (MPIIFaceGaze) |
 | H4 | İfade tanıma (ResNet-50, EfficientNet-B0, MobileNetV3) + Grad-CAM | FER-2013 test ≥ %65; gülümseme/nötr ≥ %80 | Sağlandı: FER %66,8–69,1; GENKI-4K gülümseme %91,5–94,6 |
-| H5 | Zaman çizelgeli rapor + yerel Streamlit arayüzü | 5 dk video CPU'da < 3 dk; faydalılık ≥ 4/5 | Rapor hazır, CPU'da 60 sn video 9,8 sn; arayüz kaldı |
+| H5 | Zaman çizelgeli rapor + yerel Streamlit arayüzü | 5 dk video CPU'da < 3 dk; faydalılık ≥ 4/5 | Rapor ve arayüz (video yükleme modu) hazır; CPU'da 60 sn video 9,8 sn; kullanıcı değerlendirmesi kaldı |

@@ -69,6 +69,15 @@ def iter_frames(path: str, step_s: float = 1.0):
     cap.release()
 
 
+def video_duration(path: str) -> float:
+    """Videonun süresi (sn); okunamazsa 0."""
+    cap = cv2.VideoCapture(path)
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    n = cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0
+    cap.release()
+    return float(n / fps) if n > 0 else 0.0
+
+
 def _make_gaze(gaze):
     """gaze=None: model dosyası varsa H3'ü aç. True: zorunlu. False: kapalı."""
     if gaze is False:
@@ -117,27 +126,36 @@ def _make_expr(ifade, model_name: str = "cnn"):
     return ExpressionPredictor(path, device="cpu")
 
 
-def expression_row(ep, frame_bgr, face, smile_p: float = 0.5, tense_p: float = 0.5) -> dict:
-    """Yüz kutusundan ifade olasılıkları ve gözlenebilir ifade grubu."""
+def expression_row(ep, frame_bgr, face, smile_p: float = 0.5) -> dict:
+    """Yüz kutusundan ifade olasılıkları ve gözlenebilir ifade grubu.
+
+    Mutlu olasılığı ≥ smile_p ise "gulumseme"; değilse en olası sınıfın grubu (kızgın, korku,
+    üzgün, iğrenme -> "gergin"; nötr, şaşkın -> "notr"). Dört gergin sınıfın olasılıkları
+    toplanıp eşikle karşılaştırılmaz: küçük olasılıklar toplanınca nötr yüzler gergin
+    sayılıyordu (kalibrasyon videosunda nötr yüzlerin %71'i)."""
     from expression import CLASSES, CLASSES_TR, GROUP
     if face is None:
         return {"ifade": "", "p_gulumseme": np.nan, "p_gergin": np.nan, "ifade_grup": ""}
     p = ep.predict_face(frame_bgr, face)
     p_smile = float(p[CLASSES.index("happy")])
     p_tense = float(sum(p[i] for i, c in enumerate(CLASSES) if GROUP[c] == "gergin"))
-    grup = "gulumseme" if p_smile >= smile_p else "gergin" if p_tense >= tense_p else "notr"
+    top = CLASSES[int(p.argmax())]
+    grup = "gulumseme" if p_smile >= smile_p else "gergin" if GROUP[top] == "gergin" else "notr"
     return {"ifade": CLASSES_TR[int(p.argmax())], "p_gulumseme": p_smile, "p_gergin": p_tense,
             "ifade_grup": grup}
 
 
 def analyze_video(path: str, cfg: QualityConfig | None = None, step_s: float = 1.0,
                   keep_frames: bool = True, gaze: bool | None = None, enhance: bool = True,
-                  yolo: bool | None = None, ifade: bool | None = None, ifade_model: str = "cnn"):
+                  yolo: bool | None = None, ifade: bool | None = None, ifade_model: str = "cnn",
+                  progress=None):
     """Videoyu analiz eder. (DataFrame, {t: kare}) döndürür.
 
     enhance=True: kalite modülünün karanlık/bulanık dediği karelerde göz analizlerine
     iyileştirilmiş kare verilir (kalite ölçümleri her zaman orijinal kareden alınır).
+    progress: isteğe bağlı fonksiyon, her karede progress(t, toplam_süre) çağrılır (arayüz için).
     """
+    total = video_duration(path)
     cfg = cfg or QualityConfig.default()
     cascade = load_cascade()
     eyes = ClassicEyeAnalyzer()
@@ -151,6 +169,8 @@ def analyze_video(path: str, cfg: QualityConfig | None = None, step_s: float = 1
             face = r.pop("face")
             codes = r.pop("codes")
             r.update(t=t, face=face, kodlar=";".join(codes))
+            if progress is not None:
+                progress(t, total)
             model_frame, steps = auto_enhance(frame, codes) if enhance else (frame, "")
             r["iyilestirme"] = steps
             r.update(eyes.analyze(cv2.cvtColor(model_frame, cv2.COLOR_BGR2GRAY), face))
@@ -499,11 +519,11 @@ def plot_enhance(df: pd.DataFrame, frames: dict, out_path: str):
 def run(video: str, out: str, cfg: QualityConfig | None = None,
         gaze: bool | None = None, enhance: bool = True, anonim: bool = False,
         yolo: bool | None = None, ifade: bool | None = None,
-        ifade_model: str = "cnn") -> pd.DataFrame:
+        ifade_model: str = "cnn", progress=None) -> pd.DataFrame:
     cfg = cfg or QualityConfig.default()
     os.makedirs(out, exist_ok=True)
     df, frames = analyze_video(video, cfg, gaze=gaze, enhance=enhance, yolo=yolo,
-                               ifade=ifade, ifade_model=ifade_model)
+                               ifade=ifade, ifade_model=ifade_model, progress=progress)
     df.drop(columns=["face", "eyes"], errors="ignore").to_csv(
         os.path.join(out, "kalite.csv"), index=False, float_format="%.3f", encoding="utf-8")
     plot_timeline(df, cfg, os.path.join(out, "zaman_cizelgesi.png"))

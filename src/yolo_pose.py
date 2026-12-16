@@ -75,8 +75,9 @@ def posture_summary(df, tilt_deg: float = 8.0):
     from analyze_video import fmt_t, segments
     lines, tips = ["DURUŞ VE KADRAJ (YOLO-pose)"], []
     extra = (df.yolo_kisi > 1)
-    if extra.any():
-        segs = segments(extra.tolist(), df.t.tolist(), min_len=1, max_gap=1)
+    # Tek karelik tespitler (afiş, ekrandaki yüz, yanlış pozitif) sayılmaz: en az 2 ardışık saniye
+    segs = segments(extra.tolist(), df.t.tolist(), min_len=2, max_gap=1) if extra.any() else []
+    if segs:
         lines.append("Kadrajda başka biri göründü: " +
                      ", ".join(f"{fmt_t(a)}–{fmt_t(b)}" for a, b in segs))
         tips.append("Prova sırasında arka planda kimsenin geçmediği bir yer seç.")

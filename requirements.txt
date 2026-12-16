@@ -4,3 +4,15 @@ mediapipe>=0.10.14
 numpy>=1.24
 pandas>=2.0
 matplotlib>=3.7
+scikit-learn>=1.3
+streamlit>=1.40
+
+# Derin öğrenme (H4 ifade tanıma). GPU için PyTorch'u önce CUDA sürümüyle kurun:
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
+torch>=2.2
+torchvision>=0.17
+grad-cam>=1.5
+
+# YOLO (yüz-göz tespiti, YOLO-pose, YOLO-cls). opencv-python'u çekmemesi için ayrı kurulur:
+#   pip install --no-deps ultralytics
+# ultralytics>=8.3
