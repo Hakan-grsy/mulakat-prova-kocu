@@ -1,0 +1,10 @@
+{
+  "kaynak": "h2_benchmark Columbia 0001-0028",
+  "dark_mean": 50,
+  "uneven_diff": 20,
+  "blur_var": 30,
+  "face_min_h": 0.15,
+  "face_max_h": 0.7,
+  "center_tol_x": 0.15,
+  "warm_b": 16
+}
