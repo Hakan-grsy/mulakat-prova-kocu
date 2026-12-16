@@ -46,6 +46,7 @@ class YoloPose:
         if res.keypoints is None:
             return r
         kp = res.keypoints.data[main].cpu().numpy()  # [17, 3] x, y, güven
+        r["yolo_kp"] = kp                            # canlı çizim için (CSV'ye yazılmaz)
         ok = kp[:, 2] >= self.kp_conf
         W = frame_bgr.shape[1]
         if ok[0] and ok[1] and ok[2]:

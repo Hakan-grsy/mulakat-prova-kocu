@@ -63,8 +63,10 @@ def iter_frames(path: str, step_s: float = 1.0):
             break
         t = idx / fps
         if t + 1e-6 >= next_t:
-            yield round(next_t, 3), frame
-            next_t += step_s
+            # Karenin gerçek zamanı verilir; video istenenden düşük fps'liyse zaman kaymasın
+            yield round(t, 3), frame
+            while next_t <= t + 1e-6:
+                next_t += step_s
         idx += 1
     cap.release()
 
@@ -148,12 +150,15 @@ def expression_row(ep, frame_bgr, face, smile_p: float = 0.5) -> dict:
 def analyze_video(path: str, cfg: QualityConfig | None = None, step_s: float = 1.0,
                   keep_frames: bool = True, gaze: bool | None = None, enhance: bool = True,
                   yolo: bool | None = None, ifade: bool | None = None, ifade_model: str = "cnn",
-                  progress=None):
+                  progress=None, on_frame=None, annot_path: str | None = None):
     """Videoyu analiz eder. (DataFrame, {t: kare}) döndürür.
 
     enhance=True: kalite modülünün karanlık/bulanık dediği karelerde göz analizlerine
     iyileştirilmiş kare verilir (kalite ölçümleri her zaman orijinal kareden alınır).
     progress: isteğe bağlı fonksiyon, her karede progress(t, toplam_süre) çağrılır (arayüz için).
+    on_frame: isteğe bağlı fonksiyon, her karede on_frame(t, işaretli_kare_bgr) çağrılır
+        (canlı takip görüntüsü: yüz/göz kutuları, iris, YOLO noktaları, kararlar; overlay.py).
+    annot_path: verilirse işaretli kareler bu yola H.264 video olarak yazılır (1/step_s fps).
     """
     total = video_duration(path)
     cfg = cfg or QualityConfig.default()
@@ -163,8 +168,17 @@ def analyze_video(path: str, cfg: QualityConfig | None = None, step_s: float = 1
     yp = _make_yolo(yolo)
     ep = _make_expr(ifade, ifade_model)
     rows, frames = [], {}
+    draw = on_frame is not None or annot_path is not None
+    writer = None
+    cap = cv2.VideoCapture(path)
+    src_fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    cap.release()
+    out_fps = min(1.0 / step_s, src_fps)          # işaretli video gerçek hızda oynasın
+    if draw:
+        from overlay import annotate
     try:
         for t, frame in iter_frames(path, step_s):
+            ann = {}
             r = analyze_frame(frame, cascade, cfg)
             face = r.pop("face")
             codes = r.pop("codes")
@@ -178,6 +192,7 @@ def analyze_video(path: str, cfg: QualityConfig | None = None, step_s: float = 1
             if ga is not None:
                 g = ga.analyze(model_frame)
                 pts = g.pop("landmarks", None)
+                ann["landmarks"] = pts
                 if pts is not None:
                     (x0, y0), (x1, y1) = pts.min(0).astype(int), pts.max(0).astype(int)
                     mp_box = (max(0, x0), max(0, y0), x1 - x0, y1 - y0)
@@ -188,9 +203,22 @@ def analyze_video(path: str, cfg: QualityConfig | None = None, step_s: float = 1
                 r.update(expression_row(ep, model_frame, face if face is not None else mp_box))
             if yp is not None:
                 y = yp.analyze(model_frame)
-                y.pop("yolo_kutu", None)
+                ann["yolo_kutu"] = y.pop("yolo_kutu", None)
+                ann["yolo_kp"] = y.pop("yolo_kp", None)
                 r.update(y)
             rows.append(r)
+            if draw:
+                img = annotate(frame, {**r, **ann, "codes": codes})
+                if on_frame is not None:
+                    on_frame(t, img)
+                if annot_path is not None:
+                    if writer is None:
+                        writer = cv2.VideoWriter(annot_path, cv2.VideoWriter_fourcc(*"avc1"),
+                                                 out_fps, (img.shape[1], img.shape[0]))
+                        if not writer.isOpened():          # H.264 yoksa mp4v
+                            writer = cv2.VideoWriter(annot_path, cv2.VideoWriter_fourcc(*"mp4v"),
+                                                     out_fps, (img.shape[1], img.shape[0]))
+                    writer.write(img)
             if keep_frames:
                 # Bellek için küçültülmüş kopya
                 h, w = frame.shape[:2]
@@ -198,6 +226,8 @@ def analyze_video(path: str, cfg: QualityConfig | None = None, step_s: float = 1
     finally:
         if ga is not None:
             ga.close()
+        if writer is not None:
+            writer.release()
     if not rows:
         raise ValueError("Videodan hiç kare okunamadı.")
     df = pd.DataFrame(rows)
@@ -292,7 +322,8 @@ def expression_summary(df: pd.DataFrame):
 def summary_text(df: pd.DataFrame, video_name: str = "") -> str:
     n = len(df)
     lines = [f"PROVA VİDEOSU – ANALİZ ÖZETİ {video_name}".strip(),
-             f"Analiz edilen süre: {fmt_t(df.t.iloc[-1])} ({n} kare, saniyede 1)", ""]
+             f"Analiz edilen süre: {fmt_t(df.t.iloc[-1])} ({n} kare, saniyede "
+             f"{1 / max(1e-6, float(df.t.diff().median())) if n > 1 else 1:.0f})", ""]
     g_lines, g_tips = gaze_summary(df)
     if g_lines:
         lines += g_lines + [""]
@@ -519,11 +550,14 @@ def plot_enhance(df: pd.DataFrame, frames: dict, out_path: str):
 def run(video: str, out: str, cfg: QualityConfig | None = None,
         gaze: bool | None = None, enhance: bool = True, anonim: bool = False,
         yolo: bool | None = None, ifade: bool | None = None,
-        ifade_model: str = "cnn", progress=None) -> pd.DataFrame:
+        ifade_model: str = "cnn", progress=None, step_s: float = 1.0, on_frame=None,
+        isaretli_video: bool = False) -> pd.DataFrame:
     cfg = cfg or QualityConfig.default()
     os.makedirs(out, exist_ok=True)
-    df, frames = analyze_video(video, cfg, gaze=gaze, enhance=enhance, yolo=yolo,
-                               ifade=ifade, ifade_model=ifade_model, progress=progress)
+    annot = os.path.join(out, "isaretli_video.mp4") if isaretli_video else None
+    df, frames = analyze_video(video, cfg, step_s=step_s, gaze=gaze, enhance=enhance, yolo=yolo,
+                               ifade=ifade, ifade_model=ifade_model, progress=progress,
+                               on_frame=on_frame, annot_path=annot)
     df.drop(columns=["face", "eyes"], errors="ignore").to_csv(
         os.path.join(out, "kalite.csv"), index=False, float_format="%.3f", encoding="utf-8")
     plot_timeline(df, cfg, os.path.join(out, "zaman_cizelgesi.png"))
@@ -546,6 +580,9 @@ def main():
                     help="karanlık/bulanık karelerde iyileştirmeyi kapat")
     ap.add_argument("--anonim", action="store_true", help="örnek karelerde yüzü bulanıklaştır")
     ap.add_argument("--no-ifade", action="store_true", help="H4 yüz ifadesi analizini kapat")
+    ap.add_argument("--isaretli", action="store_true",
+                    help="yüz/göz/iris/YOLO işaretli videoyu da yaz (isaretli_video.mp4)")
+    ap.add_argument("--fps", type=float, default=1.0, help="saniyede analiz edilen kare (varsayılan 1)")
     ap.add_argument("--ifade-model", default="cnn",
                     choices=["cnn", "mobilenet_v3", "efficientnet_b0", "resnet50"],
                     help="models/ifade/ altındaki ifade modeli (varsayılan: kendi CNN)")
@@ -555,7 +592,8 @@ def main():
     df = run(args.video, out, gaze=False if args.no_gaze else None,
              enhance=not args.no_enhance, anonim=args.anonim,
              yolo=False if args.no_yolo else None,
-             ifade=False if args.no_ifade else None, ifade_model=args.ifade_model)
+             ifade=False if args.no_ifade else None, ifade_model=args.ifade_model,
+             step_s=1.0 / args.fps, isaretli_video=args.isaretli)
     elapsed = time.perf_counter() - t0
     with open(os.path.join(out, "ozet.txt"), encoding="utf-8") as f:
         print(f.read())

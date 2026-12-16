@@ -30,6 +30,10 @@ streamlit run app.py
 
 Tarayıcıda `http://localhost:8501` açılır. Video yüklenir (ya da `videolar/` klasöründen seçilir),
 **Analizi başlat** ile zaman çizelgeli rapor, öneriler, örnek kareler ve ham veri görüntülenir.
+Analiz sırasında **canlı takip** paneli her karede sistemin ne gördüğünü çizer (Haar yüz/göz kutuları,
+Otsu göz bebeği, MediaPipe göz konturu ve iris, YOLO-pose noktaları, göz teması kararı, baş açısı, ifade);
+aynı görüntüler **İşaretli video** sekmesinde baştan izlenebilir (`src/overlay.py`).
+Komut satırında: `python src/analyze_video.py --video ... --isaretli --fps 2`.
 Arayüz yalnız bu bilgisayarda çalışır (`.streamlit/config.toml`: `address = "localhost"`, kullanım
 istatistiği kapalı); video internete gönderilmez. Sonuçlar `sonuclar/arayuz/` altına kaydedilir.
 
@@ -94,6 +98,7 @@ python tests/test_gaze.py
 | `src/yolo_pose.py` | YOLO26-pose: kişi sayısı, baş yönü, omuz eğimi |
 | `src/expression.py` | H4 – ifade modelleri (kendi CNN, ResNet-50, EfficientNet-B0, MobileNetV3), veri artırma, tahmin |
 | `src/analyze_video.py` | Videoyu saniyede 1 kare örnekleyip analiz eder; CSV, grafikler ve Türkçe özet üretir |
+| `src/overlay.py` | Canlı takip görüntüsü: bütün modüllerin kare üzerindeki çizimleri |
 | `app.py` | Yerel Streamlit arayüzü (video yükleme, rapor görüntüleme); analiz motoru `analyze_video.py` |
 | `tools/` | Veri hazırlama, kayıt, etiketleme ve ölçüm araçları |
 | `tests/` | Yapay görüntülerle birim testleri |

@@ -88,6 +88,16 @@ with st.sidebar:
                                    "kalite ölçümü orijinal kareden yapılır.")
     anonim = st.checkbox("Örnek karelerde yüzü bulanıklaştır", value=False)
     st.divider()
+    st.subheader("Canlı takip")
+    canli = st.checkbox("Analiz sırasında işaretli kareyi göster", value=True,
+                        help="Yüz ve göz kutuları, MediaPipe iris noktaları, YOLO-pose noktaları ve kararlar "
+                             "her analiz edilen karede çizilir.")
+    isaretli = st.checkbox("İşaretli videoyu kaydet", value=True,
+                           help="Sonuçlarda 'İşaretli video' sekmesinde baştan izlenebilir.")
+    fps = st.select_slider("Saniyede analiz edilen kare", options=[1, 2, 3, 5], value=2,
+                           help="Daha çok kare: canlı takip daha akıcı, analiz daha uzun sürer. "
+                                "Rapor yüzdeleri değişmez.")
+    st.divider()
     st.caption("🔒 Video bu bilgisayarda işlenir; internete gönderilmez. "
                "Sonuçlar `sonuclar/arayuz/` klasörüne kaydedilir.")
 
@@ -122,6 +132,10 @@ if start and video_path is not None:
     path = save_upload(obj) if kind == "upload" else obj
     out = os.path.join(OUT_DIR, f"{safe_name(path)}_{datetime.now():%Y%m%d_%H%M%S}")
     bar = st.progress(0.0, text="Modeller yükleniyor…")
+    live = st.empty()
+
+    def on_frame(t, img_bgr):
+        live.image(img_bgr[:, :, ::-1], caption=f"Canlı takip – {fmt_t(t)}", width="stretch")
 
     def on_progress(t, total):
         frac = min(1.0, t / total) if total else 0.0
@@ -131,12 +145,14 @@ if start and video_path is not None:
     try:
         df = run(path, out, gaze=None if use_gaze else False, enhance=use_enhance, anonim=anonim,
                  yolo=None if use_yolo else False, ifade=None if use_ifade else False,
-                 ifade_model=IFADE_MODELLERI[model_label], progress=on_progress)
+                 ifade_model=IFADE_MODELLERI[model_label], progress=on_progress,
+                 step_s=1.0 / fps, on_frame=on_frame if canli else None, isaretli_video=isaretli)
     except Exception as e:  # noqa: BLE001 – kullanıcıya anlaşılır hata göster
         bar.empty()
         st.error(f"Analiz yapılamadı: {e}")
         st.stop()
     bar.progress(1.0, text="Tamamlandı")
+    live.empty()
     st.session_state["sonuc"] = {"df": df, "out": out, "video": path,
                                  "sure": time.perf_counter() - t0}
 
@@ -148,7 +164,7 @@ if res is None:
 df, out = res["df"], res["out"]
 st.divider()
 st.subheader(f"Sonuçlar – {os.path.basename(res['video'])}")
-st.caption(f"Analiz edilen süre {fmt_t(df.t.iloc[-1])} ({len(df)} kare, saniyede 1) · "
+st.caption(f"Analiz edilen süre {fmt_t(df.t.iloc[-1])} ({len(df)} kare) · "
            f"işlem süresi {res['sure']:.1f} sn · çıktı klasörü: `{os.path.relpath(out, ROOT)}`")
 
 # Özet göstergeler
@@ -182,8 +198,18 @@ def show_img(name, caption=None):
         st.info("Bu videoda gösterilecek bir örnek yok.")
 
 
-t1, t2, t3, t4, t5 = st.tabs(["📝 Özet ve öneriler", "📈 Zaman çizelgesi", "🖼 Örnek kareler",
-                              "💡 Görüntü iyileştirme", "📊 Ham veri"])
+t0_, t1, t2, t3, t4, t5 = st.tabs(["🎯 İşaretli video", "📝 Özet ve öneriler", "📈 Zaman çizelgesi",
+                                   "🖼 Örnek kareler", "💡 Görüntü iyileştirme", "📊 Ham veri"])
+with t0_:
+    vp = os.path.join(out, "isaretli_video.mp4")
+    if os.path.exists(vp):
+        st.caption("Sistemin her karede ne gördüğü: yeşil/turuncu kutu Haar yüz, mavi kutu Haar göz ve kırmızı "
+                   "nokta Otsu ile bulunan göz bebeği, sarı çizgi ve pembe halka MediaPipe göz konturu ve iris, "
+                   "mor noktalar YOLO-pose. Alt panelde göz teması kararı, baş açısı ve ifade.")
+        with open(vp, "rb") as f:
+            st.video(f.read())
+    else:
+        st.info("İşaretli video kaydedilmedi (kenar çubuğunda 'İşaretli videoyu kaydet' seçeneği).")
 with t1:
     st.markdown(summary_markdown(ozet))
     st.download_button("Özeti indir (.txt)", ozet, file_name="ozet.txt")
