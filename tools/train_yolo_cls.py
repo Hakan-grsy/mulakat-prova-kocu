@@ -43,7 +43,7 @@ def predict_probs(model, X, imgsz, bs=256):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--data", default=os.path.join(ROOT, "data", "fer2013_split"))
-    ap.add_argument("--model", default="yolo26n-cls.pt")
+    ap.add_argument("--model", default=os.path.join(ROOT, "models", "yolo", "yolo26n-cls.pt"))
     ap.add_argument("--epochs", type=int, default=30)
     ap.add_argument("--imgsz", type=int, default=96)
     ap.add_argument("--patience", type=int, default=5)

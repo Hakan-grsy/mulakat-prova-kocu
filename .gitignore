@@ -26,6 +26,7 @@ sonuclar/
 Thumbs.db
 ~$*
 
-# Yerel proje notları (Claude bağlamı) ve raporun eski kopyaları
-CLAUDE.md
-/Haftalik_Rapor_*.docx
+# Yerel ayarlar ve Office kilit dosyaları
+.claude/
+.vscode/
+~$*

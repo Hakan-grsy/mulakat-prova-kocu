@@ -85,8 +85,7 @@ python tests/test_gaze.py
 | `tests/` | Yapay görüntülerle birim testleri |
 | `docs/veri_kaynaklari.md` | Kullanılan veri setleri, lisanslar, atıflar |
 | `models/` | Haar Cascade dosyaları, bakış kalibrasyonu (`gaze_calib.json`), kalite eşikleri (`quality_calib.json`); MediaPipe ve eğitilmiş modeller yerel, depoya girmez |
-| `docs/kanitlar/` | Raporlarda kullanılan sonuç grafikleri |
-| `raporlar/` | Ara raporlar ve onları üreten betikler |
+| `docs/kanitlar/` | Deney sonuç grafikleri (model karşılaştırması, Grad-CAM, düşük ışık, bozulma testi, bakış doğruluğu) |
 | `data/`, `videolar/`, `sonuclar/` | Yerel veri ve çıktılar (depoya girmez) |
 
 ## Ders konuları ile eşleşme
