@@ -26,7 +26,8 @@ analiz yalnızca H2 görüntü kalitesiyle çalışır.
 # 1) Kendi prova videonu kaydet (canlı kalite uyarılı; r = kayıt başlat/durdur, q = çık)
 python tools/record_video.py --name normal
 
-# 2) Analiz: görüntü kalitesi (H2) + göz teması ve baş pozu (H3) -> sonuclar/normal/
+# 2) Analiz: görüntü kalitesi (H2) + göz teması ve baş pozu (H3) + duruş (YOLO-pose)
+#    + yüz ifadesi (H4) -> sonuclar/normal/   (--no-gaze, --no-yolo, --no-ifade, --ifade-model)
 python src/analyze_video.py --video videolar/normal.mp4
 
 # 3) Elle etiketleme için kare çıkar ve etiketle
@@ -39,6 +40,15 @@ python tools/h3_accuracy.py       # H3: kameraya bakma tespiti (≥ %85)
 
 # H3 kalibrasyonu ve doğrulaması: MPIIFaceGaze (gerçek bakış etiketli) -> models/gaze_calib.json
 python tools/eval_mpiifacegaze.py --root data/MPIIFaceGaze --save
+# H3 doğruluğu: Columbia Gaze (56 kişi; 0001-0028 kalibrasyon, 0029-0056 test)
+python tools/eval_columbia.py olc
+python tools/eval_columbia.py degerlendir
+
+# H2 kontrollü bozulma testi: Columbia karelerinden saniye bazında etiketli test videoları
+python tools/h2_benchmark.py olustur
+python tools/h2_benchmark.py olc
+python tools/h2_benchmark.py kalibre        # -> models/quality_calib.json
+python tools/h2_benchmark.py degerlendir
 
 # FER-2013 bölme (H1): Kaggle'dan indirilen klasör data/fer2013/{train,test}/<sınıf>/
 python tools/prepare_fer2013.py
@@ -74,7 +84,9 @@ python tests/test_gaze.py
 | `tools/` | Veri hazırlama, kayıt, etiketleme ve ölçüm araçları |
 | `tests/` | Yapay görüntülerle birim testleri |
 | `docs/veri_kaynaklari.md` | Kullanılan veri setleri, lisanslar, atıflar |
-| `models/` | Haar Cascade dosyası; MediaPipe modeli ve bakış kalibrasyonu (yerel, depoya girmez) |
+| `models/` | Haar Cascade dosyaları, bakış kalibrasyonu (`gaze_calib.json`), kalite eşikleri (`quality_calib.json`); MediaPipe ve eğitilmiş modeller yerel, depoya girmez |
+| `docs/kanitlar/` | Raporlarda kullanılan sonuç grafikleri |
+| `raporlar/` | Ara raporlar ve onları üreten betikler |
 | `data/`, `videolar/`, `sonuclar/` | Yerel veri ve çıktılar (depoya girmez) |
 
 ## Ders konuları ile eşleşme
@@ -98,8 +110,8 @@ python tests/test_gaze.py
 
 | # | Hedef | Başarı ölçütü | Durum |
 |---|---|---|---|
-| H1 | Veri ve altyapı | Veri seti ve etiketli test videoları hazır | Araçlar hazır, veri indirilecek |
-| H2 | Görüntü kalitesi modülü | Uyarıların elle etiketlerle uyumu ≥ %90 | Modül hazır, gerçek videolarla kalibre edilecek |
-| H3 | Göz teması ve baş hareketi (MediaPipe) | Kameraya bakma tespiti doğruluğu ≥ %85 | Modül ve ölçüm araçları hazır, gerçek veriyle doğrulanacak |
-| H4 | İfade tanıma (ResNet-50, EfficientNet-B0, MobileNetV3) + Grad-CAM | FER-2013 test ≥ %65; gülümseme/nötr ≥ %80 | Başlanmadı |
-| H5 | Zaman çizelgeli rapor + yerel Streamlit arayüzü | 5 dk video CPU'da < 3 dk; faydalılık ≥ 4/5 | Başlanmadı |
+| H1 | Veri ve altyapı | Veri seti ve ≥ 40 dk etiketli test videosu | Sağlandı: FER-2013 bölündü; 48 test videosu, 52,5 dk |
+| H2 | Görüntü kalitesi modülü | Uyarıların etiketlerle uyumu ≥ %90 | %85,7 (kadraj %91,0, netlik %91,4, ışık %74,5) |
+| H3 | Göz teması ve baş hareketi (MediaPipe) | Kameraya bakma tespiti doğruluğu ≥ %85 | Dengeli doğruluk %81,8 (Columbia), %82,9 (MPIIFaceGaze) |
+| H4 | İfade tanıma (ResNet-50, EfficientNet-B0, MobileNetV3) + Grad-CAM | FER-2013 test ≥ %65; gülümseme/nötr ≥ %80 | Sağlandı: FER %66,8–69,1; GENKI-4K gülümseme %91,5–94,6 |
+| H5 | Zaman çizelgeli rapor + yerel Streamlit arayüzü | 5 dk video CPU'da < 3 dk; faydalılık ≥ 4/5 | Rapor hazır, CPU'da 60 sn video 9,8 sn; arayüz kaldı |
