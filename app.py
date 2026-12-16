@@ -118,7 +118,8 @@ with tab_up:
 with tab_local:
     vids = local_videos()
     if vids:
-        choice = st.selectbox("videolar/ klasöründeki videolar", vids,
+        default = next((i for i, p in enumerate(vids) if "gulumsuyor" in p), 0)
+        choice = st.selectbox("videolar/ klasöründeki videolar", vids, index=default,
                               format_func=lambda p: os.path.relpath(p, VIDEO_DIR))
         if st.toggle("Bu videoyu kullan", value=upload is None):
             video_path = ("local", choice)

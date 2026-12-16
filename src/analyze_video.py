@@ -128,13 +128,18 @@ def _make_expr(ifade, model_name: str = "cnn"):
     return ExpressionPredictor(path, device="cpu")
 
 
-def expression_row(ep, frame_bgr, face, smile_p: float = 0.5) -> dict:
+def expression_row(ep, frame_bgr, face, smile_p: float = 0.5, mp_smile: float | None = None,
+                   mp_smile_max: float = 0.3) -> dict:
     """Yüz kutusundan ifade olasılıkları ve gözlenebilir ifade grubu.
 
     Mutlu olasılığı ≥ smile_p ise "gulumseme"; değilse en olası sınıfın grubu (kızgın, korku,
-    üzgün, iğrenme -> "gergin"; nötr, şaşkın -> "notr"). Dört gergin sınıfın olasılıkları
-    toplanıp eşikle karşılaştırılmaz: küçük olasılıklar toplanınca nötr yüzler gergin
-    sayılıyordu (kalibrasyon videosunda nötr yüzlerin %71'i)."""
+    üzgün, iğrenme -> "gergin"; nötr, şaşkın -> "notr").
+      * Dört gergin sınıfın olasılıkları toplanıp eşikle karşılaştırılmaz: küçük olasılıklar
+        toplanınca nötr yüzler gergin sayılıyordu (nötr yüzlü videoda %71).
+      * İkinci, bağımsız yöntemle kontrol: MediaPipe'ın mouthSmile katsayısı (mp_smile)
+        ≥ mp_smile_max ise kişi gülümsüyordur; CNN "gergin" dese bile "notr" sayılır
+        (online görüşme videosunda gülümseyen adamın gergin oranı %46 -> %7, GENKI'den
+        kurulan videoda gülümseme doğruluğu değişmedi, %93,2)."""
     from expression import CLASSES, CLASSES_TR, GROUP
     if face is None:
         return {"ifade": "", "p_gulumseme": np.nan, "p_gergin": np.nan, "ifade_grup": ""}
@@ -142,7 +147,8 @@ def expression_row(ep, frame_bgr, face, smile_p: float = 0.5) -> dict:
     p_smile = float(p[CLASSES.index("happy")])
     p_tense = float(sum(p[i] for i, c in enumerate(CLASSES) if GROUP[c] == "gergin"))
     top = CLASSES[int(p.argmax())]
-    grup = "gulumseme" if p_smile >= smile_p else "gergin" if GROUP[top] == "gergin" else "notr"
+    tense = GROUP[top] == "gergin" and not (mp_smile is not None and mp_smile >= mp_smile_max)
+    grup = "gulumseme" if p_smile >= smile_p else "gergin" if tense else "notr"
     return {"ifade": CLASSES_TR[int(p.argmax())], "p_gulumseme": p_smile, "p_gergin": p_tense,
             "ifade_grup": grup}
 
@@ -199,8 +205,13 @@ def analyze_video(path: str, cfg: QualityConfig | None = None, step_s: float = 1
                 g["mp_yuz"] = g.pop("face_found")
                 r.update(g)
             if ep is not None:
-                # Haar yüzü bulamazsa MediaPipe yüz noktalarının kutusu kullanılır
-                r.update(expression_row(ep, model_frame, face if face is not None else mp_box))
+                # Yüz kesiti: MediaPipe noktalarının kutusu (alın ve çeneyi de içerir; FER-2013
+                # görüntülerine daha yakın). Haar kutusu dar olduğundan konuşan/yana dönük
+                # yüzlerde gergin oranını şişiriyordu (%64 -> %36). MediaPipe yoksa Haar.
+                sm = r.get("mouthSmileLeft"), r.get("mouthSmileRight")
+                mp_smile = None if mp_box is None or any(v is None or np.isnan(v) for v in sm)                     else float(np.mean(sm))
+                r.update(expression_row(ep, model_frame, mp_box if mp_box is not None else face,
+                                        mp_smile=mp_smile))
             if yp is not None:
                 y = yp.analyze(model_frame)
                 ann["yolo_kutu"] = y.pop("yolo_kutu", None)
