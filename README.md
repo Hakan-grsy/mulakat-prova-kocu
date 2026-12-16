@@ -22,6 +22,8 @@ analiz yalnızca H2 görüntü kalitesiyle çalışır.
 
 ## Arayüz (önerilen)
 
+Windows'ta proje klasöründeki **`baslat.bat`** dosyasına çift tıklamak yeterli. Komut satırından:
+
 ```bash
 streamlit run app.py
 ```
