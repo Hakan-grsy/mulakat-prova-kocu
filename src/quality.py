@@ -54,7 +54,7 @@ class QualityConfig:
     # --- Haar
     haar_scale: float = 1.1
     haar_neighbors: int = 5
-    haar_min_rel: float = 0.10       # en küçük yüz = kare yüksekliğinin %10'u
+    haar_min_rel: float = 0.06       # en küçük yüz = kare yüksekliğinin %6'sı (uzaktaki yüz de bulunsun)
 
     @classmethod
     def from_file(cls, path: str) -> "QualityConfig":
@@ -168,6 +168,13 @@ def laplace_var(gray: np.ndarray) -> float:
     return float(cv2.Laplacian(gray, cv2.CV_64F).var())
 
 
+def netlik_norm(laplace, parlaklik, ref: float = 110.0):
+    """Laplace varyansını parlaklığa göre normalize eder: piksel değerleri k katına inince varyans
+    k² katına iner; düzeltilmezse karanlık ama net kare "bulanık" sanılır. Yalnız karanlık
+    kareler (ortalama < ref) yukarı ölçeklenir; gürültüyü şişirmemek için katsayı 5² ile sınırlı."""
+    return laplace * np.clip(ref / np.maximum(parlaklik, 1.0), 1.0, 5.0) ** 2
+
+
 def tenengrad(gray: np.ndarray) -> float:
     """Sobel gradyan büyüklüğünün karesinin ortalaması (birinci türev tabanlı netlik)."""
     gx = cv2.Sobel(gray, cv2.CV_64F, 1, 0, ksize=3)
@@ -224,9 +231,10 @@ def decide_codes(r: dict, face_found: bool, cfg: QualityConfig) -> list[str]:
     if not face_found:
         # Öncelik: karanlık ve bulanıklık, yüzü bulamamamızın sebebi olabilir.
         # Çok karanlık karede Laplace varyansı zaten düşüktür; o zaman bulanıklık denmez.
-        if r["bg_brightness"] < cfg.dark_mean * 0.7:
+        # Yüz görülmeden "yüz karanlık" denemez; yalnız karenin tamamı neredeyse siyahsa uyarılır.
+        if r["bg_brightness"] < cfg.dark_mean * 0.35:
             codes.append("DARK")
-        elif r["frame_laplace"] < cfg.frame_blur_var:
+        elif netlik_norm(r["frame_laplace"], r["bg_brightness"]) < cfg.frame_blur_var:
             codes.append("BLUR")
         codes.append("NO_FACE")
     else:
@@ -240,7 +248,7 @@ def decide_codes(r: dict, face_found: bool, cfg: QualityConfig) -> list[str]:
             codes.append("UNEVEN_L")
         elif r["lr_diff"] > cfg.uneven_diff:
             codes.append("UNEVEN_R")
-        if r["laplace"] < cfg.blur_var:
+        if netlik_norm(r["laplace"], r["brightness"]) < cfg.blur_var:
             codes.append("BLUR")
         if r["window_ratio"] > cfg.window_ratio:
             codes.append("WINDOW")
@@ -265,8 +273,11 @@ def decide_codes(r: dict, face_found: bool, cfg: QualityConfig) -> list[str]:
 
 
 def analyze_frame(frame_bgr: np.ndarray, cascade: cv2.CascadeClassifier,
-                  cfg: QualityConfig | None = None) -> dict:
-    """Bir kare için ölçümler + uyarı kodları + kategori bayrakları."""
+                  cfg: QualityConfig | None = None, yedek_yuz=None) -> dict:
+    """Bir kare için ölçümler + uyarı kodları + kategori bayrakları.
+
+    yedek_yuz: Haar yüzü bulamazsa çağrılan fonksiyon (kare -> (x, y, w, h) ya da None);
+    video hattında MediaPipe yüz kutusu verilir. Kullanılan yöntem r["yuz_kaynak"]ta yazar."""
     cfg = cfg or QualityConfig()
     gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
     H, W = gray.shape
@@ -277,6 +288,11 @@ def analyze_frame(frame_bgr: np.ndarray, cascade: cv2.CascadeClassifier,
          "face_h": np.nan, "dx": np.nan, "dy": np.nan,
          "tenengrad": np.nan, "skin": np.nan, "window_ratio": 0.0, "otsu_t": np.nan}
     face = detect_face(gray, cascade, cfg, frame_bgr)
+    r["yuz_kaynak"] = "haar" if face is not None else ""
+    if face is None and yedek_yuz is not None:
+        face = yedek_yuz(frame_bgr)
+        if face is not None:
+            r["yuz_kaynak"] = "mediapipe"
     r["lab_a"], r["lab_b"] = color_cast(frame_bgr, face)
     # Parlak bölge (pencere / lamba): yüz dışındaki alanda
     bmask, r["otsu_t"] = bright_region_mask(gray, cfg)

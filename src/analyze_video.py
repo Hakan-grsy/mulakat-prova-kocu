@@ -42,7 +42,7 @@ import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from quality import (CATEGORIES, WARNINGS, QualityConfig, analyze_frame,  # noqa: E402
-                     draw_overlay, enhance_low_light, laplace_var, load_cascade)
+                     draw_overlay, enhance_low_light, laplace_var, load_cascade, netlik_norm)
 from enhance import (anonymize_face, auto_enhance, contrast_stretch,  # noqa: E402
                      gamma_correct, unsharp_mask)
 from eyes_classic import ClassicEyeAnalyzer, draw_eyes  # noqa: E402
@@ -128,6 +128,15 @@ def _make_expr(ifade, model_name: str = "cnn"):
     return ExpressionPredictor(path, device="cpu")
 
 
+def kutu(pts):
+    """MediaPipe yüz noktalarını çevreleyen kutu (x, y, w, h); nokta yoksa None."""
+    if pts is None:
+        return None
+    (x0, y0), (x1, y1) = pts.min(0).astype(int), pts.max(0).astype(int)
+    x0, y0 = max(0, int(x0)), max(0, int(y0))
+    return x0, y0, int(x1) - x0, int(y1) - y0
+
+
 def expression_row(ep, frame_bgr, face, smile_p: float = 0.5, mp_smile: float | None = None,
                    mp_smile_max: float = 0.3) -> dict:
     """Yüz kutusundan ifade olasılıkları ve gözlenebilir ifade grubu.
@@ -185,7 +194,8 @@ def analyze_video(path: str, cfg: QualityConfig | None = None, step_s: float = 1
     try:
         for t, frame in iter_frames(path, step_s):
             ann = {}
-            r = analyze_frame(frame, cascade, cfg)
+            r = analyze_frame(frame, cascade, cfg, yedek_yuz=None if ga is None else
+                              lambda f: kutu(ga.analyze(f).get("landmarks")))
             face = r.pop("face")
             codes = r.pop("codes")
             r.update(t=t, face=face, kodlar=";".join(codes))
@@ -199,9 +209,7 @@ def analyze_video(path: str, cfg: QualityConfig | None = None, step_s: float = 1
                 g = ga.analyze(model_frame)
                 pts = g.pop("landmarks", None)
                 ann["landmarks"] = pts
-                if pts is not None:
-                    (x0, y0), (x1, y1) = pts.min(0).astype(int), pts.max(0).astype(int)
-                    mp_box = (max(0, x0), max(0, y0), x1 - x0, y1 - y0)
+                mp_box = kutu(pts)
                 g["mp_yuz"] = g.pop("face_found")
                 r.update(g)
             if ep is not None:
@@ -428,7 +436,7 @@ def plot_timeline(df: pd.DataFrame, cfg: QualityConfig, out_path: str):
     ax.set_title("Işık (yüz bölgesi histogramı)")
 
     ax = axes[1]
-    ax.semilogy(t, df.laplace.clip(lower=1), color="#2ca02c", label="Laplace varyansı (yüz)")
+    ax.semilogy(t, netlik_norm(df.laplace, df.brightness).clip(lower=1), color="#2ca02c", label="Laplace varyansı (yüz, parlaklığa göre)")
     ax.semilogy(t, df.frame_laplace.clip(lower=1), color="#999", lw=1, ls="--",
                 label="Tüm kare (yüz yokken)")
     ax.axhline(cfg.blur_var, color="#d62728", lw=1, ls=":", label="Bulanıklık eşiği (yüz)")

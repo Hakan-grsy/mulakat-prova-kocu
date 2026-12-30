@@ -256,14 +256,22 @@ def cmd_olustur(args):
                 np.vstack([np.hstack(tiles[i:i + 3]) for i in range(0, 9, 3)]))
 
 
+def _olc_bir(name):
+    from analyze_video import analyze_video
+    cv2.setNumThreads(1)
+    df, _ = analyze_video(os.path.join(VID, name + ".mp4"), keep_frames=False, yolo=False, ifade=False)
+    os.makedirs(os.path.join(OUT, name), exist_ok=True)
+    df.drop(columns=["face", "eyes"], errors="ignore").to_csv(
+        os.path.join(OUT, name, "kalite.csv"), index=False, float_format="%.3f", encoding="utf-8")
+    return len(df)
+
+
 def cmd_olc(args):
-    from analyze_video import run
-    for p in KAL + TEST:
-        name = f"bozulma_{p}"
-        if not os.path.exists(os.path.join(VID, name + ".mp4")):
-            continue
-        df = run(os.path.join(VID, name + ".mp4"), os.path.join(OUT, name), gaze=False, yolo=False, ifade=False)
-        print(f"  {name}: {len(df)} kare")
+    from concurrent.futures import ProcessPoolExecutor
+    ad = [f"bozulma_{p}" for p in KAL + TEST if os.path.exists(os.path.join(VID, f"bozulma_{p}.mp4"))]
+    with ProcessPoolExecutor(8) as ex:
+        for name, n in zip(ad, ex.map(_olc_bir, ad)):
+            print(f"  {name}: {n} kare")
 
 
 # --- Kalibrasyon ------------------------------------------------------------------
@@ -297,6 +305,16 @@ def agreement(df, cfg):
     return {c: float((pr[c] == df[f"{c}_sorun_lab"].values).mean()) for c in CATEGORIES}
 
 
+def balanced(df, cfg):
+    """Dengeli doğruluk = (duyarlılık + özgüllük) / 2. Karelerin çoğu sorunsuz olduğundan ham
+    uyum "hiç uyarma"yı ödüllendirir (netlikte hiç uyarmayan sistem %92 alır)."""
+    pr, out = predict(df, cfg), {}
+    for c in CATEGORIES:
+        y, p = df[f"{c}_sorun_lab"].values == 1, pr[c] == 1
+        out[c] = float((p[y].mean() + (~p[~y]).mean()) / 2)
+    return out
+
+
 GRID = {
     "isik": {"dark_mean": [50, 60, 70, 80], "backlight_diff": [25, 35, 45, 55],
              "uneven_diff": [20, 25, 30, 40], "warm_b": [6, 8, 10, 12, 16, 22], "window_ratio": [0.04, 0.08, 0.15]},
@@ -308,13 +326,13 @@ GRID = {
 
 def coordinate_search(df, cfg, rounds=2):
     """Her kategori için eşikleri tek tek (koordinat iniş) değiştirip kalibrasyon kişilerinde
-    uyumu en yükselten değeri seçer."""
+    dengeli doğruluğu en yükselten değeri seçer."""
     for _ in range(rounds):
         for cat, params in GRID.items():
             for k, vals in params.items():
-                best_v, best = getattr(cfg, k), agreement(df, cfg)[cat]
+                best_v, best = getattr(cfg, k), balanced(df, cfg)[cat]
                 for v in vals:
-                    a = agreement(df, replace(cfg, **{k: v}))[cat]
+                    a = balanced(df, replace(cfg, **{k: v}))[cat]
                     if a > best + 1e-9:
                         best, best_v = a, v
                 cfg = replace(cfg, **{k: best_v})
@@ -324,9 +342,9 @@ def coordinate_search(df, cfg, rounds=2):
 def cmd_kalibre(args):
     df = load(KAL)
     base = QualityConfig()
-    print("Kalibrasyon kişileri (0001–0028), varsayılan eşikler:", fmt(agreement(df, base)))
+    print("Kalibrasyon kişileri (0001–0028), varsayılan eşikler:", fmt(balanced(df, base)))
     cfg = coordinate_search(df, base)
-    print("Kalibre eşikler:", fmt(agreement(df, cfg)))
+    print("Kalibre eşikler:", fmt(balanced(df, cfg)))
     changed = {k: v for k, v in asdict(cfg).items() if getattr(base, k) != v}
     print("Değişen eşikler:", changed)
     with open(CALIB, "w", encoding="utf-8") as f:
@@ -352,7 +370,10 @@ def cmd_degerlendir(args):
             p = pr[c]
             tp, fp, fn = ((p == 1) & (y == 1)).sum(), ((p == 1) & (y == 0)).sum(), ((p == 0) & (y == 1)).sum()
             rows.append({"esikler": name, "kategori": c, "uyum": (p == y).mean(),
-                         "kesinlik": tp / max(1, tp + fp), "duyarlilik": tp / max(1, tp + fn), "n": len(y)})
+                         "kesinlik": tp / max(1, tp + fp), "duyarlilik": tp / max(1, tp + fn),
+                         "ozgulluk": ((p == 0) & (y == 0)).sum() / max(1, (y == 0).sum()),
+                         "dengeli": (tp / max(1, tp + fn) + ((p == 0) & (y == 0)).sum() / max(1, (y == 0).sum())) / 2,
+                         "hic_uyarmayan_uyum": (y == 0).mean(), "n": len(y)})
         # bozulma türü başına yakalama oranı
         for kind, cat in KIND.items():
             sel = df.bozulma == kind

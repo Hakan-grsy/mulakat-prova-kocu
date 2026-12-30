@@ -111,6 +111,13 @@ def load_split(root: str, split: str, classes=CLASSES):
     return np.stack(xs), np.array(ys, np.int64)
 
 
+def kopyasiz_maske(X_ref: np.ndarray, X: np.ndarray) -> np.ndarray:
+    """X içinde, X_ref'te (eğitim kümesi) birebir kopyası OLMAYAN görüntüler için True.
+    FER-2013'te aynı görüntü birden çok kez geçer; rastgele bölmede kopyalar teste sızar."""
+    ref = {x.tobytes() for x in X_ref}
+    return np.array([x.tobytes() not in ref for x in X])
+
+
 def augment(x: torch.Tensor) -> torch.Tensor:
     """x: float [B,1,H,W] 0..1, GPU'da. Ders slaytındaki veri artırma dönüşümleri."""
     B = x.shape[0]
