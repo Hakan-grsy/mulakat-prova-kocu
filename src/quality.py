@@ -149,14 +149,18 @@ def detect_face(gray: np.ndarray, cascade: cv2.CascadeClassifier, cfg: QualityCo
     (Haar'ın yüze benzeyen dokulardaki yanlış pozitiflerini azaltmak için). Hiçbir
     aday yeterli değilse (ör. çok karanlık / renksiz ışık) en büyük aday kullanılır.
     """
-    eq = cv2.equalizeHist(gray)
-    min_side = max(24, int(gray.shape[0] * cfg.haar_min_rel))
+    # Arama en çok 540 satırda yapılır: eşikler bu boyutta kalibre edildi ve 1080p karede
+    # tam boy arama kare başına ~0,4 sn sürüyordu.
+    olcek = min(1.0, 540 / gray.shape[0])
+    kucuk = cv2.resize(gray, None, fx=olcek, fy=olcek, interpolation=cv2.INTER_AREA) if olcek < 1 else gray
+    eq = cv2.equalizeHist(kucuk)
+    min_side = max(24, int(kucuk.shape[0] * cfg.haar_min_rel))
     faces = cascade.detectMultiScale(eq, scaleFactor=cfg.haar_scale,
                                      minNeighbors=cfg.haar_neighbors,
                                      minSize=(min_side, min_side))
     if len(faces) == 0:
         return None
-    faces = [tuple(int(v) for v in f) for f in faces]
+    faces = [tuple(int(v / olcek) for v in f) for f in faces]
     if frame_bgr is not None and len(faces) > 1:
         skin = [f for f in faces if skin_ratio(frame_bgr, f) >= cfg.skin_min_ratio]
         faces = skin or faces

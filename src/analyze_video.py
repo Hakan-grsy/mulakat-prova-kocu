@@ -58,11 +58,13 @@ def iter_frames(path: str, step_s: float = 1.0):
     fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
     idx, next_t = 0, 0.0
     while True:
-        ok, frame = cap.read()
-        if not ok:
+        if not cap.grab():                 # incelenmeyen kareler BGR'ye çevrilmez (hız)
             break
         t = idx / fps
         if t + 1e-6 >= next_t:
+            ok, frame = cap.retrieve()
+            if not ok:
+                break
             # Karenin gerçek zamanı verilir; video istenenden düşük fps'liyse zaman kaymasın
             yield round(t, 3), frame
             while next_t <= t + 1e-6:
