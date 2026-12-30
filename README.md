@@ -30,9 +30,11 @@ streamlit run app.py
 
 Tarayıcıda `http://localhost:8501` açılır. Video yüklenir (ya da `videolar/` klasöründen seçilir),
 **Analizi başlat** ile zaman çizelgeli rapor, öneriler, örnek kareler ve ham veri görüntülenir.
+**Prova modu** sayfasında önce kamera kontrol edilir (ışık, netlik, kadraj), sonra sorular sırayla ekrana gelir;
+kayıt yerelde tutulur ve rapor soru soru bölünür (`src/prova.py`).
 Analiz sırasında **canlı takip** paneli her karede sistemin ne gördüğünü çizer (Haar yüz/göz kutuları,
 Otsu göz bebeği, MediaPipe göz konturu ve iris, YOLO-pose noktaları, göz teması kararı, baş açısı, ifade);
-aynı görüntüler **İşaretli video** sekmesinde baştan izlenebilir (`src/overlay.py`).
+işaretli video sonuç ekranında baştan izlenebilir (`src/overlay.py`).
 Komut satırında: `python src/analyze_video.py --video ... --isaretli --fps 2`.
 Arayüz yalnız bu bilgisayarda çalışır (`.streamlit/config.toml`: `address = "localhost"`, kullanım
 istatistiği kapalı); video internete gönderilmez. Sonuçlar `sonuclar/arayuz/` altına kaydedilir.
@@ -76,6 +78,11 @@ python tools/train_yolo_cls.py
 python tools/eval_expression.py      # düşük ışık deneyi, Grad-CAM, karşılaştırma grafiği
 python tools/eval_genki.py           # GENKI-4K gülümseme / gülümsememe (≥ %80)
 
+# Ablasyon ve veri sızıntısı denetimi
+python tools/kopyasiz_test.py        # FER-2013 testinden eğitimdeki kopyalar çıkarılınca doğruluk
+python tools/ablasyon_cnn.py --tohum 42   # 43, 44 ile tekrarla; sonra --ozet
+python tools/ablasyon_hat.py         # iyileştirme ve yüz kesitinin etkisi (GENKI-4K)
+
 # YOLO yüz + göz tespiti: otomatik etiketleme, eğitim, Haar ile karşılaştırma
 python tools/yolo_face.py hazirla
 python tools/yolo_face.py egit
@@ -85,6 +92,7 @@ python tools/yolo_face.py karsilastir
 python tests/test_quality.py
 python tests/test_classic.py
 python tests/test_gaze.py
+python tests/test_prova.py
 ```
 
 ## Klasörler
@@ -99,6 +107,8 @@ python tests/test_gaze.py
 | `src/expression.py` | H4 – ifade modelleri (kendi CNN, ResNet-50, EfficientNet-B0, MobileNetV3), veri artırma, tahmin |
 | `src/analyze_video.py` | Videoyu saniyede 1 kare örnekleyip analiz eder; CSV, grafikler ve Türkçe özet üretir |
 | `src/overlay.py` | Canlı takip görüntüsü: bütün modüllerin kare üzerindeki çizimleri |
+| `src/prova.py` | Prova modu: canlı kamera kontrolü, soru akışı, kayıt, soru bazlı özet |
+| `src/arayuz.py` | Arayüzün görsel parçaları (göstergeler, prova şeridi) |
 | `app.py` | Yerel Streamlit arayüzü (video yükleme, rapor görüntüleme); analiz motoru `analyze_video.py` |
 | `tools/` | Veri hazırlama, kayıt, etiketleme ve ölçüm araçları |
 | `tests/` | Yapay görüntülerle birim testleri |
@@ -129,7 +139,7 @@ python tests/test_gaze.py
 | # | Hedef | Başarı ölçütü | Durum |
 |---|---|---|---|
 | H1 | Veri ve altyapı | Veri seti ve ≥ 40 dk etiketli test videosu | Sağlandı: FER-2013 bölündü; 48 test videosu, 52,5 dk |
-| H2 | Görüntü kalitesi modülü | Uyarıların etiketlerle uyumu ≥ %90 | %85,7 (kadraj %91,0, netlik %91,4, ışık %74,5) |
+| H2 | Görüntü kalitesi modülü | Uyarıların etiketlerle uyumu ≥ %90 | Ortalama uyum %88,4 (netlik %93,3, kadraj %91,3, ışık %80,7); dengeli doğruluk %88,5 |
 | H3 | Göz teması ve baş hareketi (MediaPipe) | Kameraya bakma tespiti doğruluğu ≥ %85 | Dengeli doğruluk %81,8 (Columbia), %82,9 (MPIIFaceGaze) |
-| H4 | İfade tanıma (ResNet-50, EfficientNet-B0, MobileNetV3) + Grad-CAM | FER-2013 test ≥ %65; gülümseme/nötr ≥ %80 | Sağlandı: FER %66,8–69,1; GENKI-4K gülümseme %91,5–94,6 |
-| H5 | Zaman çizelgeli rapor + yerel Streamlit arayüzü | 5 dk video CPU'da < 3 dk; faydalılık ≥ 4/5 | Rapor ve arayüz (video yükleme modu) hazır; CPU'da 60 sn video 9,8 sn; kullanıcı değerlendirmesi kaldı |
+| H4 | İfade tanıma (ResNet-50, EfficientNet-B0, MobileNetV3) + Grad-CAM | FER-2013 test ≥ %65; gülümseme/nötr ≥ %80 | Sağlandı: FER %66,8–69,1 (kopyasız testte %65,4–67,6); GENKI-4K gülümseme %91,5–94,6 |
+| H5 | Zaman çizelgeli rapor + yerel Streamlit arayüzü | 5 dk video CPU'da < 3 dk; faydalılık ≥ 4/5 | Rapor, arayüz ve prova modu hazır; kullanıcı değerlendirmesi yapılmadı |

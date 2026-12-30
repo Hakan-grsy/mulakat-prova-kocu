@@ -10,6 +10,15 @@ serverAddress = "localhost"
 
 [theme]
 base = "light"
+primaryColor = "#1F7A63"
+backgroundColor = "#F7F9F8"
+secondaryBackgroundColor = "#EAF0ED"
+textColor = "#17302B"
+borderColor = "#C9D5D0"
+font = "'Segoe UI', system-ui, sans-serif"
+headingFont = "Bahnschrift, 'Segoe UI', sans-serif"
+baseRadius = "3px"
+paddingTop = "4.5rem"
 
 [client]
 toolbarMode = "minimal"   # "Deploy" düğmesi gizlenir (uygulama internete açılmaz)
