@@ -1,21 +1,18 @@
 # Veri Kaynakları
 
-Projede yalnızca **araştırma amacıyla yayımlanmış, etiketli veri setleri** ve öğrencinin
-**kendi kayıtları** kullanılır. İzinsiz olarak internetten (ör. YouTube) video indirilmez;
+Ölçümlerde yalnızca **araştırma amacıyla yayımlanmış, etiketli veri setleri** kullanılır. İzinsiz olarak internetten (ör. YouTube) video indirilmez;
 yüz görüntüsü KVKK kapsamında hassas (biyometrik) veridir.
 Veri setleri depoya eklenmez (`data/` klasörü `.gitignore` içindedir).
 
 ## Veri setleri
 
-| Veri seti | İçerik | Projede kullanım | Hedef | Lisans / erişim | Durum |
-|---|---|---|---|---|---|
-| **FER-2013** | 35.887 adet 48×48 gri tonlu yüz, 7 ifade sınıfı | CNN eğitimi; %70/%15/%15 bölme (`tools/prepare_fer2013.py`) | H1, H4 | Kaggle (araştırma amaçlı) | İndirilecek |
-| **ChaLearn First Impressions v2** | 3.000+ YouTube videosundan 10.000 klip (~15 sn), kameraya dönük konuşan kişiler | H2 eşik kalibrasyonu, H3 testleri (`tools/sample_chalearn.py` ile 50 klip). Kişilik / "mülakata çağrılır" etiketleri **kullanılmaz** | H2, H3 | Kayıt (chalearnlap.cvc.uab.cat) | Kayıt olunacak |
-| **MPIIFaceGaze** | 15 kişi, dizüstü webcam görüntüleri, gerçek bakış yönü etiketli | H3 bakış doğruluğu (elle etiketleme gerektirmez) | H3 | CC BY-NC-SA 4.0, açık | İndirilecek |
-| **GENKI-4K** | 4.000 gerçek ortam yüz fotoğrafı, gülümsüyor / gülümsemiyor | H4 gülümseme / nötr testi | H4 | UCSD MPLab, açık | İndirilecek |
-| **AM-FED** (yedek) | 242 webcam videosu, kare kare gülümseme etiketli | H4 video üzerinde gülümseme / nötr testi | H4 | Affectiva EULA | Bağlantı kontrol edilecek |
-| **DAiSEE** (opsiyonel) | 112 kişi, 9.068 adet 10 sn webcam videosu | H2 kalibrasyonu için ek webcam görüntüsü. Duygu / ilgi etiketleri kullanılmaz | H2 | Kısa form | Opsiyonel |
-| **Kendi videolarım** | 8–10 kısa prova: normal, karanlık oda, pencereye karşı, çok yakın, uzak, kenarda, bulanık, yan ışık | H2 uyarılarının elle etiketlerle uyumu (≥ %90); final demosu | H1, H2, H5 | Kendim çekiyorum (`tools/record_video.py`) | Çekilecek |
+| Veri seti | İçerik | Projede kullanım | Hedef | Lisans / erişim |
+|---|---|---|---|---|
+| **FER-2013** | 35.887 adet 48×48 gri tonlu yüz, 7 ifade sınıfı | İfade modellerinin eğitimi; %70/%15/%15 bölme (`tools/prepare_fer2013.py`). Testte, eğitimde kopyası olan görüntüler ayrıca çıkarılır (`tools/kopyasiz_test.py`) | H1, H4 | Kaggle (araştırma amaçlı) |
+| **Columbia Gaze** | 56 kişi, 5.880 fotoğraf; 5 baş pozu, 21 bakış hedefi | Kameraya bakma doğruluğu (`tools/eval_columbia.py`); bozulma testinin temel kareleri (`tools/h2_benchmark.py`) | H1, H2, H3 | Araştırma amaçlı, formla |
+| **MPIIFaceGaze** | 15 kişi, dizüstü webcam görüntüleri, gerçek bakış yönü etiketli | Bakış modelinin kalibrasyonu (`tools/eval_mpiifacegaze.py`) | H3 | CC BY-NC-SA 4.0 |
+| **GENKI-4K** | 4.000 yüz fotoğrafı, gülümsüyor / gülümsemiyor | Gülümseme testi (`tools/eval_genki.py`), YOLO yüz-göz eğitimi (`tools/yolo_face.py`), iyileştirme deneyi (`tools/ablasyon_hat.py`) | H3, H4 | UCSD MPLab, araştırma amaçlı |
+| **Pexels stok videoları** | 4 mülakat sahnesi (5438944, 5438885, 4428754, 7792540) | Yalnız arayüz denemesi; doğruluk ölçülmez | H5 | Pexels lisansı |
 
 ## Etik ilkeler
 - Araç **adayın kendisi** içindir; işverenin adayı değerlendirmesi için değildir
@@ -27,9 +24,6 @@ Veri setleri depoya eklenmez (`data/` klasörü `.gitignore` içindedir).
 
 ## Atıflar
 - Goodfellow, I. J. vd. (2013). *Challenges in Representation Learning: A Report on Three Machine Learning Contests.* ICONIP 2013. (FER-2013)
-- Ponce-López, V. vd. (2016). *ChaLearn LAP 2016: First Round Challenge on First Impressions – Dataset and Results.* ECCV Workshops. (ChaLearn First Impressions)
-- Escalante, H. J. vd. (2017). *Design of an Explainable Machine Learning Challenge for Video Interviews.* IJCNN 2017. (First Impressions v2)
+- Smith, B. A., Yin, Q., Feiner, S. K., Nayar, S. K. (2013). *Gaze Locking: Passive Eye Contact Detection for Human-Object Interaction.* UIST '13. (Columbia Gaze)
 - Zhang, X., Sugano, Y., Fritz, M., Bulling, A. (2017). *It's Written All Over Your Face: Full-Face Appearance-Based Gaze Estimation.* CVPR Workshops. (MPIIFaceGaze)
 - Whitehill, J. vd. (2009). *Toward Practical Smile Detection.* IEEE TPAMI, 31(11). (GENKI-4K)
-- McDuff, D. vd. (2013). *Affectiva-MIT Facial Expression Dataset (AM-FED): Naturalistic and Spontaneous Facial Expressions Collected In-the-Wild.* CVPR Workshops. (AM-FED)
-- Gupta, A. vd. (2016). *DAiSEE: Towards User Engagement Recognition in the Wild.* arXiv:1609.01885. (DAiSEE)
